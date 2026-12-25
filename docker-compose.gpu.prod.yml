@@ -16,6 +16,9 @@
 services:
   kokoro-tts-server:
     container_name: kokoro-tts-server
+    # Limite para o servico nao esgotar a memoria da WSL (memswap = memoria + swap).
+    mem_limit: 12g
+    memswap_limit: 15g
     image: ghcr.io/autoeditor-video-or-audio/kokoro-tts-server:${KOKORO_IMAGE_TAG:-latest-gpu}
     ports:
       - "${KOKORO_PORT:-8880}:8880"
