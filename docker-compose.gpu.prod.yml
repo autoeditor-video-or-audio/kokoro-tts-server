@@ -36,15 +36,8 @@ services:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     volumes:
-      # Persist saved blends + synced voicepacks across container restarts.
-      # IMPORTANT: chown the host dir to uid 1001 before first start so the
-      # baked-voicepack seed step in the entrypoint can write into it:
-      #   sudo mkdir -p ./voices && sudo chown -R 1001:1001 ./voices
-      - ./voices:/app/api/src/voices/v1_0
-      # Optional: share with tts-trainer for direct bind-mount handoff
-      # (instead of going through MinIO sync). Uncomment if the trainer
-      # writes to the same host path.
-      # - /srv/kokoro-voices:/app/api/src/voices/v1_0
+      # Named volume — NTFS bind mount breaks chown/cp permission preservation in WSL.
+      - kokoro-voices:/app/api/src/voices/v1_0
     runtime: nvidia
     deploy:
       resources:
@@ -60,3 +53,6 @@ services:
       timeout: 10s
       start_period: 60s
       retries: 3
+
+volumes:
+  kokoro-voices: {}
