@@ -13,15 +13,19 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
+from fastapi import Depends
+
 # Importing the upstream module also runs its top-level `app = FastAPI(...)`
 # constructor and registers all of its routers + middleware + lifespan.
+from api.src.core.auth import require_api_key
 from api.src.main import app
 from server_addons.router import router as addons_router
 from server_addons.sync import sync_voicepacks
 
 logger = logging.getLogger(__name__)
 
-app.include_router(addons_router)
+# Upstream attaches the API_KEYS check per router, not app-wide.
+app.include_router(addons_router, dependencies=[Depends(require_api_key)])
 
 
 async def _sync_on_start() -> None:

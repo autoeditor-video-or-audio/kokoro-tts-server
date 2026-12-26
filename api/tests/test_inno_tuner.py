@@ -248,19 +248,16 @@ def test_stream_failure_still_discards_pack(service):
     svc.model_manager.get_backend.return_value.forget_voice.assert_called_once()
 
 
-def test_forget_voice_evicts_pipeline_cache(tmp_path):
-    from types import SimpleNamespace
-
+def test_forget_voice_evicts_cached_tensor(tmp_path):
     from api.src.inference.kokoro_v1 import KokoroV1
 
     backend = KokoroV1()
     pack = str(tmp_path / "a_tune_x.pt")
-    temp_copy = os.path.join(tempfile.gettempdir(), "temp_voice_a_tune_x.pt")
+    other = str(tmp_path / "a_tune_y.pt")
     backend._voice_cache[f"{pack}:cpu"] = torch.zeros(1)
-    backend._pipelines["a"] = SimpleNamespace(voices={temp_copy: torch.zeros(1)})
+    backend._voice_cache[f"{other}:cpu"] = torch.zeros(1)
     backend.forget_voice(pack)
-    assert backend._voice_cache == {}
-    assert backend._pipelines["a"].voices == {}
+    assert list(backend._voice_cache) == [f"{other}:cpu"]
 
 
 @pytest.mark.asyncio
@@ -282,8 +279,8 @@ def test_load_puts_tuner_on_configured_device(monkeypatch):
     class Tuner:
         version = "0.2.0"
 
-        def __init__(self, path, device):
-            built.append((path, device))
+        def __init__(self, path, device, check_update):
+            built.append((path, device, check_update))
             self.device = device
 
     monkeypatch.setattr(inno_kokoro.enroll, "Tuner", Tuner)
@@ -291,7 +288,7 @@ def test_load_puts_tuner_on_configured_device(monkeypatch):
     monkeypatch.setattr(settings, "use_gpu", False)
     inno_tuner.load()
     assert inno_tuner.available()
-    assert built == [(inno_tuner.weights_path(), "cpu")]
+    assert built == [(inno_tuner.weights_path(), "cpu", False)]
     assert inno_tuner.weights_path().endswith(
         os.path.join("v1_0", "inno_tuner", "model.safetensors")
     )
@@ -301,6 +298,23 @@ def test_tune_without_tuner_raises(monkeypatch):
     monkeypatch.setattr(inno_tuner, "_tuner", None)
     with pytest.raises(RuntimeError):
         inno_tuner.tune(wav_bytes())
+
+
+def test_tuner_crash_is_a_json_500(service, monkeypatch):
+    import inno_kokoro.enroll
+
+    def enroll(*a, **k):
+        raise RuntimeError("Maximum number of iterations reached.")
+
+    monkeypatch.setattr(inno_kokoro.enroll, "enroll", enroll)
+    before = temp_packs()
+    r = post({"return_voice_pack": "true"})
+    assert r.status_code == 500
+    assert r.json()["detail"]["error"] == "tune_failed"
+    assert "iterations" not in r.text
+    assert temp_packs() == before
+    assert inno_tuner.reserve()
+    inno_tuner._lock.release()
 
 
 def test_stereo_clip_is_mixed_to_mono(service, monkeypatch):
@@ -391,6 +405,7 @@ def test_broken_decoders_stay_generic_and_the_server_lives(
     sleeper = tmp_path / "sleep.py"
     sleeper.write_text("import sys, time; sys.stdin.buffer.read(); time.sleep(30)")
     decoder = inno_tuner.DECODER
+    timeout = inno_tuner.DECODE_TIMEOUT
     monkeypatch.setattr(inno_tuner, "DECODE_TIMEOUT", 1)
     for broken in (raiser, sleeper, tmp_path / "missing.py"):
         monkeypatch.setattr(inno_tuner, "DECODER", str(broken))
@@ -398,6 +413,7 @@ def test_broken_decoders_stay_generic_and_the_server_lives(
         assert r.status_code == 400, broken
         assert r.json()["detail"]["message"] == "reference audio could not be decoded"
     monkeypatch.setattr(inno_tuner, "DECODER", decoder)
+    monkeypatch.setattr(inno_tuner, "DECODE_TIMEOUT", timeout)
     assert post({"return_voice_pack": "true"}).status_code == 200
 
 

@@ -1,10 +1,13 @@
 """TTS service using model and voice managers."""
 
 import asyncio
+import hashlib
 import os
 import re
 import tempfile
 import time
+from collections import deque
+from contextlib import aclosing, suppress
 from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -13,20 +16,29 @@ from loguru import logger
 
 from ..core.config import settings
 from ..inference.base import AudioChunk
-from ..inference.kokoro_v1 import KokoroV1
+from ..inference.kokoro_v1 import VOICE_CACHE_SIZE, KokoroV1
 from ..inference.model_manager import (
     ModelManager,
     get_manager as get_model_manager,
 )
 from ..inference.voice_manager import get_manager as get_voice_manager
 from ..structures.schemas import NormalizationOptions, clamp_rate
-from .audio import AudioNormalizer, AudioService
-from .streaming_audio_writer import StreamingAudioWriter
+from .audio import AudioFilterStream, AudioNormalizer, AudioService
+from .streaming_audio_writer import StreamingAudioWriter, set_wav_sizes
 from .text_processing.text_processor import (
     check_pause_budget,
     smart_split,
     split_by_voice,
 )
+
+
+def _prune_oldest(directory: str, keep: int) -> None:
+    entries = sorted(os.scandir(directory), key=lambda e: e.stat().st_mtime)
+    for entry in entries[:-keep]:
+        try:
+            os.remove(entry.path)
+        except OSError:
+            pass
 
 
 class TTSService:
@@ -66,111 +78,102 @@ class TTSService:
     ) -> AsyncGenerator[AudioChunk, None]:
         """Process tokens into audio."""
         async with self._chunk_semaphore:
-            try:
-                # Handle stream finalization
-                if is_last:
-                    # Skip format conversion for raw audio mode
-                    if not output_format:
-                        yield AudioChunk(np.array([], dtype=np.int16), output=b"")
-                        return
+            # Handle stream finalization
+            if is_last:
+                # Skip format conversion for raw audio mode
+                if not output_format:
+                    yield AudioChunk(np.array([], dtype=np.int16), output=b"")
+                    return
+                chunk_data = await AudioService.convert_audio(
+                    AudioChunk(
+                        np.array([], dtype=np.float32)
+                    ),  # Dummy data for type checking
+                    output_format,
+                    writer,
+                    speed,
+                    "",
+                    normalizer=normalizer,
+                    is_last_chunk=True,
+                )
+                yield chunk_data
+                return
+
+            # Skip empty chunks
+            if not tokens and not chunk_text:
+                return
+
+            await self.model_manager.ensure_backend()
+            backend = self.model_manager.get_backend()
+
+            # Generate audio using pre-warmed model
+            if isinstance(backend, KokoroV1):
+                chunk_index = 0
+                # For Kokoro V1, pass text and voice info with lang_code
+                async for chunk_data in self.model_manager.generate(
+                    chunk_text,
+                    (voice_name, voice_path),
+                    speed=speed,
+                    lang_code=lang_code,
+                    return_timestamps=return_timestamps,
+                ):
+                    chunk_data.audio *= volume_multiplier
+                    # For streaming, convert to bytes
+                    if output_format:
+                        chunk_data = await AudioService.convert_audio(
+                            chunk_data,
+                            output_format,
+                            writer,
+                            speed,
+                            chunk_text,
+                            is_last_chunk=is_last,
+                            normalizer=normalizer,
+                        )
+                        yield chunk_data
+                    else:
+                        chunk_data = AudioService.trim_audio(
+                            chunk_data, chunk_text, speed, is_last, normalizer
+                        )
+                        yield chunk_data
+                    chunk_index += 1
+            else:
+                # For legacy backends, load voice tensor
+                voice_tensor = await self._voice_manager.load_voice(
+                    voice_name, device=backend.device
+                )
+                chunk_data = await self.model_manager.generate(
+                    tokens,
+                    voice_tensor,
+                    speed=speed,
+                    return_timestamps=return_timestamps,
+                )
+
+                if chunk_data.audio is None:
+                    logger.error("Model generated None for audio chunk")
+                    return
+
+                if len(chunk_data.audio) == 0:
+                    logger.error("Model generated empty audio chunk")
+                    return
+
+                chunk_data.audio *= volume_multiplier
+
+                # For streaming, convert to bytes
+                if output_format:
                     chunk_data = await AudioService.convert_audio(
-                        AudioChunk(
-                            np.array([], dtype=np.float32)
-                        ),  # Dummy data for type checking
+                        chunk_data,
                         output_format,
                         writer,
                         speed,
-                        "",
+                        chunk_text,
                         normalizer=normalizer,
-                        is_last_chunk=True,
+                        is_last_chunk=is_last,
                     )
                     yield chunk_data
-                    return
-
-                # Skip empty chunks
-                if not tokens and not chunk_text:
-                    return
-
-                await self.model_manager.ensure_backend()
-                backend = self.model_manager.get_backend()
-
-                # Generate audio using pre-warmed model
-                if isinstance(backend, KokoroV1):
-                    chunk_index = 0
-                    # For Kokoro V1, pass text and voice info with lang_code
-                    async for chunk_data in self.model_manager.generate(
-                        chunk_text,
-                        (voice_name, voice_path),
-                        speed=speed,
-                        lang_code=lang_code,
-                        return_timestamps=return_timestamps,
-                    ):
-                        chunk_data.audio *= volume_multiplier
-                        # For streaming, convert to bytes
-                        if output_format:
-                            try:
-                                chunk_data = await AudioService.convert_audio(
-                                    chunk_data,
-                                    output_format,
-                                    writer,
-                                    speed,
-                                    chunk_text,
-                                    is_last_chunk=is_last,
-                                    normalizer=normalizer,
-                                )
-                                yield chunk_data
-                            except Exception as e:
-                                logger.error(f"Failed to convert audio: {str(e)}")
-                        else:
-                            chunk_data = AudioService.trim_audio(
-                                chunk_data, chunk_text, speed, is_last, normalizer
-                            )
-                            yield chunk_data
-                        chunk_index += 1
                 else:
-                    # For legacy backends, load voice tensor
-                    voice_tensor = await self._voice_manager.load_voice(
-                        voice_name, device=backend.device
+                    trimmed = AudioService.trim_audio(
+                        chunk_data, chunk_text, speed, is_last, normalizer
                     )
-                    chunk_data = await self.model_manager.generate(
-                        tokens,
-                        voice_tensor,
-                        speed=speed,
-                        return_timestamps=return_timestamps,
-                    )
-
-                    if chunk_data.audio is None:
-                        logger.error("Model generated None for audio chunk")
-                        return
-
-                    if len(chunk_data.audio) == 0:
-                        logger.error("Model generated empty audio chunk")
-                        return
-
-                    chunk_data.audio *= volume_multiplier
-
-                    # For streaming, convert to bytes
-                    if output_format:
-                        try:
-                            chunk_data = await AudioService.convert_audio(
-                                chunk_data,
-                                output_format,
-                                writer,
-                                speed,
-                                chunk_text,
-                                normalizer=normalizer,
-                                is_last_chunk=is_last,
-                            )
-                            yield chunk_data
-                        except Exception as e:
-                            logger.error(f"Failed to convert audio: {str(e)}")
-                    else:
-                        trimmed = AudioService.trim_audio(
-                            chunk_data, chunk_text, speed, is_last, normalizer
-                        )
-                        yield trimmed
-            except Exception as e:
-                logger.error(f"Failed to process tokens: {str(e)}")
+                    yield trimmed
 
     async def _load_voice_from_path(self, path: str, weight: float):
         # Check if the path is None and raise a ValueError if it is not
@@ -249,11 +252,16 @@ class TTSService:
                 else:
                     combined_tensor -= voice_tensor
 
-            # Save the new combined voice so it can be loaded latter
-            temp_dir = tempfile.gettempdir()
-            combined_path = os.path.join(temp_dir, f"{voice}.pt")
+            # Named by digest so the expression never becomes a path, and pruned so
+            # distinct mixes can't fill the disk
+            mix_dir = os.path.join(tempfile.gettempdir(), "kokoro_voice_mixes")
+            os.makedirs(mix_dir, exist_ok=True)
+            digest = hashlib.sha256(voice.encode()).hexdigest()[:32]
+            combined_path = os.path.join(mix_dir, f"{digest}.pt")
             logger.debug(f"Saving combined voice to: {combined_path}")
             torch.save(combined_tensor, combined_path)
+            with suppress(OSError):
+                _prune_oldest(mix_dir, VOICE_CACHE_SIZE)
             return voice, combined_path
         except Exception as e:
             logger.error(f"Failed to get voice path: {e}")
@@ -266,7 +274,9 @@ class TTSService:
         lang_code: Optional[str],
         normalization_options: Optional[NormalizationOptions],
         allow_voice_tags: bool = False,
-    ) -> AsyncGenerator[Tuple[str, str, str, float, str, List[int], Optional[float]], None]:
+    ) -> AsyncGenerator[
+        Tuple[str, str, str, float, str, List[int], Optional[float]], None
+    ]:
         """Chunk text across [voice:...] and [rate:...] segments.
 
         Yields (voice_name, voice_path, lang_code, rate, chunk_text, tokens, pause_s).
@@ -290,9 +300,7 @@ class TTSService:
 
             # request lang_code wins, then default_voice_code setting, else each speaker gets the pipeline their prefix implies
             segment_lang = (
-                lang_code
-                or settings.default_voice_code
-                or segment_voice[:1].lower()
+                lang_code or settings.default_voice_code or segment_voice[:1].lower()
             )
             logger.debug(
                 f"Using voice path '{voice_path}' with lang_code '{segment_lang}'"
@@ -326,8 +334,29 @@ class TTSService:
         return_timestamps: Optional[bool] = False,
         allow_voice_tags: bool = False,
         timings: Optional[List[dict]] = None,
+        silence_unspoken: bool = True,
     ) -> AsyncGenerator[AudioChunk, None]:
         """Generate and stream audio chunks."""
+        if settings.speed_mode == "stretch" or settings.normalize_audio:
+            async with aclosing(
+                self._generate_filtered_stream(
+                    text,
+                    voice,
+                    writer,
+                    speed,
+                    output_format,
+                    lang_code,
+                    volume_multiplier,
+                    normalization_options,
+                    return_timestamps,
+                    allow_voice_tags,
+                    timings,
+                    silence_unspoken,
+                )
+            ) as stream:
+                async for chunk in stream:
+                    yield chunk
+            return
         stream_normalizer = AudioNormalizer()
         chunk_index = 0
         current_offset = 0.0
@@ -335,6 +364,7 @@ class TTSService:
             # backstop for direct callers; routers check pre-stream for a clean 400
             check_pause_budget(text)
             await self.model_manager.ensure_backend()
+            voice_name, voice_path, pipeline_lang_code = voice, None, lang_code
 
             # Process text in chunks with smart splitting, handling voice and pause tags
             async for (
@@ -403,95 +433,259 @@ class TTSService:
                     tokens or chunk_text.strip()
                 ):  # Process if there are tokens OR non-whitespace text
                     # --- Handle Text Chunk ---
-                    try:
-                        chunk_start_offset = current_offset
-                        # Process audio for chunk
-                        async for chunk_data in self._process_chunk(
-                            chunk_text,  # Pass text for Kokoro V1
-                            tokens,  # Pass tokens for legacy backends
-                            voice_name,  # Pass voice name
-                            voice_path,  # Pass voice path
-                            clamp_rate(speed * segment_rate),
-                            writer,
-                            output_format,
-                            is_first=(chunk_index == 0),
-                            volume_multiplier=volume_multiplier,
-                            is_last=False,  # We'll update the last chunk later
-                            normalizer=stream_normalizer,
-                            lang_code=pipeline_lang_code,  # Pass lang_code
-                            return_timestamps=return_timestamps,
-                        ):
-                            if chunk_data.word_timestamps is not None:
-                                for timestamp in chunk_data.word_timestamps:
-                                    timestamp.start_time += current_offset
-                                    timestamp.end_time += current_offset
-                                    if allow_voice_tags:
-                                        timestamp.voice = voice_name
+                    chunk_start_offset = current_offset
+                    # Process audio for chunk
+                    async for chunk_data in self._process_chunk(
+                        chunk_text,  # Pass text for Kokoro V1
+                        tokens,  # Pass tokens for legacy backends
+                        voice_name,  # Pass voice name
+                        voice_path,  # Pass voice path
+                        clamp_rate(speed * segment_rate),
+                        writer,
+                        output_format,
+                        is_first=(chunk_index == 0),
+                        volume_multiplier=volume_multiplier,
+                        is_last=False,  # We'll update the last chunk later
+                        normalizer=stream_normalizer,
+                        lang_code=pipeline_lang_code,  # Pass lang_code
+                        return_timestamps=return_timestamps,
+                    ):
+                        if chunk_data.word_timestamps is not None:
+                            for timestamp in chunk_data.word_timestamps:
+                                timestamp.start_time += current_offset
+                                timestamp.end_time += current_offset
+                                if allow_voice_tags:
+                                    timestamp.voice = voice_name
 
-                            # Update offset based on the actual duration of the generated audio chunk
-                            chunk_duration = 0
-                            if (
-                                chunk_data.audio is not None
-                                and len(chunk_data.audio) > 0
-                            ):
-                                chunk_duration = len(chunk_data.audio) / 24000
-                                current_offset += chunk_duration
+                        # Update offset based on the actual duration of the generated audio chunk
+                        chunk_duration = 0
+                        if chunk_data.audio is not None and len(chunk_data.audio) > 0:
+                            chunk_duration = len(chunk_data.audio) / 24000
+                            current_offset += chunk_duration
 
-                            # Yield the processed chunk (either formatted or raw)
-                            if chunk_data.output is not None:
-                                yield chunk_data
-                            elif (
-                                chunk_data.audio is not None
-                                and len(chunk_data.audio) > 0
-                            ):
-                                yield chunk_data
-                            else:
-                                logger.warning(
-                                    f"No audio generated for chunk: '{chunk_text[:100]}...'"
-                                )
+                        # Yield the processed chunk (either formatted or raw)
+                        if chunk_data.output is not None:
+                            yield chunk_data
+                        elif chunk_data.audio is not None and len(chunk_data.audio) > 0:
+                            yield chunk_data
+                        else:
+                            logger.warning(
+                                f"No audio generated for chunk: '{chunk_text[:100]}...'"
+                            )
 
-                        chunk_index += 1  # Increment chunk index after processing text
-                        if timings is not None and current_offset > chunk_start_offset:
-                            entry = {
-                                "text": chunk_text,
-                                "start": round(chunk_start_offset, 3),
-                                "end": round(current_offset, 3),
-                            }
-                            if allow_voice_tags:
-                                entry["voice"] = voice_name
-                            timings.append(entry)
-                    except Exception as e:
-                        logger.error(
-                            f"Failed to process audio for chunk: '{chunk_text[:100]}...'. Error: {str(e)}"
-                        )
-                        continue
+                    chunk_index += 1  # Increment chunk index after processing text
+                    if timings is not None and current_offset > chunk_start_offset:
+                        entry = {
+                            "text": chunk_text,
+                            "start": round(chunk_start_offset, 3),
+                            "end": round(current_offset, 3),
+                        }
+                        if allow_voice_tags:
+                            entry["voice"] = voice_name
+                        timings.append(entry)
+
+            if (
+                silence_unspoken
+                and current_offset == 0
+                and settings.unspoken_input_pause_s > 0
+            ):
+                silence_chunk = AudioChunk(
+                    audio=np.zeros(
+                        int(settings.unspoken_input_pause_s * 24000), dtype=np.int16
+                    ),
+                    word_timestamps=[],
+                )
+                if output_format:
+                    silence_chunk = await AudioService.convert_audio(
+                        silence_chunk,
+                        output_format,
+                        writer,
+                        speed=speed,
+                        chunk_text="",
+                        is_last_chunk=False,
+                        trim_audio=False,
+                        normalizer=stream_normalizer,
+                    )
+                yield silence_chunk
+                chunk_index += 1
 
             # Only finalize if we successfully processed at least one chunk
             if chunk_index > 0:
-                try:
-                    # Empty tokens list to finalize audio
-                    async for chunk_data in self._process_chunk(
-                        "",  # Empty text
-                        [],  # Empty tokens
-                        voice_name,
-                        voice_path,
-                        speed,
-                        writer,
-                        output_format,
-                        is_first=False,
-                        is_last=True,  # Signal this is the last chunk
-                        volume_multiplier=volume_multiplier,
-                        normalizer=stream_normalizer,
-                        lang_code=pipeline_lang_code,  # Pass lang_code
-                    ):
-                        if chunk_data.output is not None:
-                            yield chunk_data
-                except Exception as e:
-                    logger.error(f"Failed to finalize audio stream: {str(e)}")
+                # Empty tokens list to finalize audio
+                async for chunk_data in self._process_chunk(
+                    "",  # Empty text
+                    [],  # Empty tokens
+                    voice_name,
+                    voice_path,
+                    speed,
+                    writer,
+                    output_format,
+                    is_first=False,
+                    is_last=True,  # Signal this is the last chunk
+                    volume_multiplier=volume_multiplier,
+                    normalizer=stream_normalizer,
+                    lang_code=pipeline_lang_code,  # Pass lang_code
+                ):
+                    if chunk_data.output is not None:
+                        yield chunk_data
 
         except Exception as e:
             logger.error(f"Error in phoneme audio generation: {str(e)}")
             raise e
+
+    # TODO: fold into generate_audio_stream, so there's one streaming path to maintain
+    async def _generate_filtered_stream(
+        self,
+        text,
+        voice,
+        writer,
+        speed,
+        output_format,
+        lang_code,
+        volume_multiplier,
+        normalization_options,
+        return_timestamps,
+        allow_voice_tags,
+        timings,
+        silence_unspoken,
+    ):
+        """Keep filter delay independent of the source chunks' caption timeline."""
+        check_pause_budget(text)
+        normalizer = AudioNormalizer()
+        processor = None
+        pending_words = deque()
+        timeline = 0.0
+        emitted_samples = 0
+
+        async def run_filter(operation, *args):
+            # A cancelled to_thread keeps running; join it before releasing its graph.
+            task = asyncio.create_task(asyncio.to_thread(operation, *args))
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await task
+                raise
+
+        async def output(audio, final=False):
+            nonlocal emitted_samples
+            emitted_samples += len(audio)
+            end = emitted_samples / 24000
+            words = []
+            while pending_words and (final or pending_words[0].start_time < end):
+                words.append(pending_words.popleft())
+            audio = np.clip(np.rint(audio * 32768), -32768, 32767).astype(np.int16)
+            chunk = AudioChunk(audio, word_timestamps=words)
+            if output_format:
+                return await AudioService.convert_audio(
+                    chunk,
+                    output_format,
+                    writer,
+                    trim_audio=False,
+                    normalizer=normalizer,
+                    is_last_chunk=final,
+                )
+            chunk.audio = normalizer.normalize(audio)
+            return chunk
+
+        try:
+            await self.model_manager.ensure_backend()
+            async for (
+                voice_name,
+                voice_path,
+                pipeline_lang,
+                segment_rate,
+                chunk_text,
+                tokens,
+                pause_s,
+            ) in self._split_multi_voice(
+                text, voice, lang_code, normalization_options, allow_voice_tags
+            ):
+                effective_speed = clamp_rate(speed * segment_rate)
+                factor = effective_speed if settings.speed_mode == "stretch" else 1.0
+                # Explicit rate changes are discontinuities: drain the old rate first.
+                if processor is not None and processor.speed != factor:
+                    tail = await run_filter(processor.flush)
+                    if len(tail):
+                        yield await output(tail)
+                    processor.close()
+                    processor = None
+                    timeline = emitted_samples / 24000
+                if processor is None:
+                    processor = AudioFilterStream(
+                        factor,
+                        normalize=settings.normalize_audio,
+                        gain=volume_multiplier,
+                    )
+                start = timeline
+                if pause_s is not None and pause_s > 0:
+                    samples = round(pause_s * 24000)
+                    # Bound allocations even for a long explicit pause.
+                    for offset in range(0, samples, 24000):
+                        silence = np.zeros(min(24000, samples - offset), np.float32)
+                        processed = await run_filter(processor.push, silence)
+                        timeline += len(silence) / (24000 * factor)
+                        if len(processed):
+                            yield await output(processed)
+                elif tokens or chunk_text.strip():
+                    model_speed = (
+                        1.0 if settings.speed_mode == "stretch" else effective_speed
+                    )
+                    async with aclosing(
+                        self._process_chunk(
+                            chunk_text,
+                            tokens,
+                            voice_name,
+                            voice_path,
+                            model_speed,
+                            writer,
+                            output_format=None,
+                            volume_multiplier=1.0
+                            if settings.normalize_audio
+                            else volume_multiplier,
+                            normalizer=normalizer,
+                            lang_code=pipeline_lang,
+                            return_timestamps=return_timestamps,
+                        )
+                    ) as chunks:
+                        async for chunk in chunks:
+                            for word in chunk.word_timestamps or []:
+                                word.start_time = (
+                                    timeline + max(0.0, word.start_time) / factor
+                                )
+                                word.end_time = (
+                                    timeline + max(0.0, word.end_time) / factor
+                                )
+                                if allow_voice_tags:
+                                    word.voice = voice_name
+                                pending_words.append(word)
+                            timeline += len(chunk.audio) / (24000 * factor)
+                            processed = await run_filter(processor.push, chunk.audio)
+                            if len(processed):
+                                yield await output(processed)
+                if timings is not None and timeline > start:
+                    entry = {
+                        "text": "" if pause_s else chunk_text,
+                        "start": round(start, 3),
+                        "end": round(timeline, 3),
+                    }
+                    if allow_voice_tags and not pause_s:
+                        entry["voice"] = voice_name
+                    timings.append(entry)
+            if (
+                silence_unspoken
+                and timeline == 0
+                and settings.unspoken_input_pause_s > 0
+            ):
+                samples = int(settings.unspoken_input_pause_s * 24000)
+                yield await output(np.zeros(samples, np.float32), final=True)
+            elif processor is not None:
+                tail = await run_filter(processor.flush)
+                yield await output(tail, final=True)
+        finally:
+            if processor is not None:
+                processor.close()
+            if output_format:
+                writer.close()
 
     async def generate_audio(
         self,
@@ -531,9 +725,10 @@ class TTSService:
             if not output_parts:
                 raise ValueError("Input contains no speakable text")
 
-            return AudioChunk(
-                np.array([], dtype=np.int16), word_timestamps, b"".join(output_parts)
-            )
+            output = b"".join(output_parts)
+            if output_format == "wav":
+                output = set_wav_sizes(output)
+            return AudioChunk(np.array([], dtype=np.int16), word_timestamps, output)
         except Exception as e:
             logger.error(f"Error in audio generation: {str(e)}")
             raise

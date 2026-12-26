@@ -5,14 +5,22 @@ TBD - created by archiving change add-kokoro-tts-server. Update Purpose after ar
 ## Requirements
 ### Requirement: Inference Surface Inherited Verbatim
 The fork SHALL serve every OpenAI-compatible route the upstream
-`remsky/Kokoro-FastAPI` server exposes, with no signature change.
+`remsky/Kokoro-FastAPI` server exposes at release `v0.9.0`, with no
+signature change.
+
+#### Scenario: Upstream base release
+- **WHEN** an operator inspects the fork's git history
+- **THEN** upstream tag `v0.9.0` MUST be an ancestor of the fork's
+  default branch
+- **AND** `NOTICE-fork.md` MUST name `v0.9.0` as the upstream base
 
 #### Scenario: Speech synthesis route
 - **WHEN** the client posts `POST /v1/audio/speech` with body
   `{model, input, voice, response_format?, speed?}` (including
   blend expressions in the `voice` field)
 - **THEN** the server MUST behave identically to the upstream
-  `remsky/Kokoro-FastAPI` release of that route
+  `remsky/Kokoro-FastAPI` `v0.9.0` release of that route, including
+  its input-length, pause and `volume_multiplier` limits
 
 #### Scenario: Voice list route
 - **WHEN** the client `GET`s `/v1/audio/voices`
@@ -21,7 +29,8 @@ The fork SHALL serve every OpenAI-compatible route the upstream
 
 #### Scenario: Voice combine route returns blob
 - **WHEN** the client posts `POST /v1/audio/voices/combine` with a
-  body of `Union[str, list[str]]`
+  body of `Union[str, list[str]]`, including the weighted syntax
+  `"voice1(2)+voice2(1)"`
 - **THEN** the server MUST stream the combined voicepack `.pt` back
   as a `FileResponse` (upstream contract, preserved verbatim) with
   HTTP 200 — the fork enables the upstream permission gate by default

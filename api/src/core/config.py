@@ -3,6 +3,7 @@ from importlib.metadata import (
     version as _pkg_version,
 )
 from pathlib import Path
+from typing import Literal
 
 from dotenv import dotenv_values
 from pydantic_settings import BaseSettings
@@ -39,7 +40,9 @@ class Settings(BaseSettings):
     allow_local_voice_saving: bool = (
         False  # Whether to allow saving combined voices locally
     )
-    allow_dev_unload: bool = False  # Whether to expose /dev/model, POST /dev/unload, and POST /dev/reload
+    allow_dev_unload: bool = (
+        False  # Whether to expose /dev/model, POST /dev/unload, and POST /dev/reload
+    )
     enable_inno_tuner: bool = False  # Whether to expose POST /dev/tune
     model_auto_unload_timeout_seconds: float = (
         0.0  # Idle seconds before unloading; 0 disables auto-unload
@@ -48,23 +51,36 @@ class Settings(BaseSettings):
         False  # Whether to expose /debug/* host and process introspection routes
     )
     enable_voice_tags: bool = True  # Kill switch for [voice:...] parsing and /dev/dialogue, for deployments proxying untrusted text
+    enable_websocket_tts: bool = True  # Kill switch for the ElevenLabs, Cartesia and OpenAI Realtime compatible websocket routes
     enable_ssml: bool = True  # Kill switch for SSML translation, the /dev/ssml routes and ssml=true on the speech endpoints 403 when off
 
     # Container absolute paths
     model_dir: str = "/app/api/src/models"  # Absolute path in container
     voices_dir: str = "/app/api/src/voices/v1_0"  # Absolute path in container
-    model_repo_id: str = "hexgrad/Kokoro-82M"  # default if model not present in model_dir; silences warnings
+    model_repo_id: str = "hexgrad/Kokoro-82M"  # silences warnings, picks g2p version; weights only load from model_dir
 
     # Audio Settings
     default_volume_multiplier: float = 1.0
+    normalize_audio: bool = False
+    speed_mode: Literal["model", "stretch"] = (
+        "model"  # model: Kokoro paces the speech. stretch: generate at 1.0x, then time-stretch with ffmpeg atempo
+    )
     # Text Processing Settings
     target_min_tokens: int = 175  # Target minimum tokens per chunk
     target_max_tokens: int = 250  # Target maximum tokens per chunk
     absolute_max_tokens: int = 450  # Absolute maximum tokens per chunk
-    ssml_max_depth: int = 10  # Deepest SSML element nesting translated, real documents sit at 2-5
+    ssml_max_depth: int = (
+        10  # Deepest SSML element nesting translated, real documents sit at 2-5
+    )
     max_pause_duration_s: float = 60.0
     max_total_pause_s: float = 300.0  # Total silence one request may ask for
+    unspoken_input_pause_s: float = (
+        0.3  # Silence for input with nothing to speak, 0 for an empty stream or 400
+    )
     max_input_length: int = 1_000_000  # Characters of text one request may submit
+    max_request_body_mb: int = (
+        32  # MB one request body may carry, refused with 413 before parsing
+    )
     advanced_text_normalization: bool = True  # Preproesses the text before misiki
     voice_weight_normalization: bool = (
         True  # Normalize the voice weights so they add up to 1
@@ -86,6 +102,9 @@ class Settings(BaseSettings):
     web_player_path: str = "web"  # Path to web player static files
     cors_origins: list[str] = ["*"]  # CORS origins for web player
     cors_enabled: bool = True  # Whether to enable CORS
+    api_keys: list[
+        str
+    ] = []  # When set, API routes need "Authorization: Bearer <key>" with one of these
 
     # Temp File Settings for WEB Ui
     temp_file_dir: str = "api/temp_files"  # Directory for temporary audio files (relative to project root)
