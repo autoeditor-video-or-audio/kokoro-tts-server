@@ -75,6 +75,10 @@ in runs that alternate the two. The gain is the median of the pairs:
 `v0.8.0` against itself, in the same runs, gave 0.98 to 1.00, so the first two
 gains on the GPU are too small to tell from none.
 
+A client sees a smaller part of it. Whole requests on the CPU, for 3.7 s of
+audio, were 1.12 times faster (1.04 to 1.24 in five blocks of requests that
+alternate the two images).
+
 With the random noise of the model fixed, the audio matches the original at
 113 dB or better on the CPU and 64 dB or better on the GPU, and all 72 voices
 keep the same duration.
