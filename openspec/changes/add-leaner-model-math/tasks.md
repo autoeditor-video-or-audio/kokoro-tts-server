@@ -2,9 +2,9 @@
 
 ## 1. Model
 
-- [ ] 1.1 Tests, failing first: same output as the original block, weights
+- [x] 1.1 Tests, failing first: same output as the original block, weights
       prepared after each load, start stopped by a changed layer
-- [ ] 1.2 `server_addons/model.py`, installed by `engine.py`
+- [x] 1.2 `server_addons/model.py`, installed by `engine.py`
 
 ## 2. Docs
 
