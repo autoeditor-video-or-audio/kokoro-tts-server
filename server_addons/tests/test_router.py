@@ -1,7 +1,14 @@
+import asyncio
+import time
+
+import httpx
 import pytest
 import torch
 
-from server_addons import router as addons
+from server_addons import (
+    main,
+    router as addons,
+)
 
 
 def test_save_combined_persists_normalised_weighted_blend(client, manager, voices_dir):
@@ -148,3 +155,34 @@ def test_sync_from_minio_without_credentials_is_503(client, monkeypatch):
 
     assert resp.status_code == 503
     assert "MINIO_ENDPOINT" in resp.json()["detail"]
+
+
+async def test_sync_from_minio_does_not_block_the_server(manager, monkeypatch):
+    running = []
+    overlaps = []
+
+    def slow_sync(target):
+        overlaps.append(len(running))
+        running.append(target)
+        time.sleep(0.5)
+        running.pop()
+        return {"synced": [], "skipped": [], "errors": []}
+
+    monkeypatch.setattr(addons, "sync_voicepacks", slow_sync)
+    transport = httpx.ASGITransport(app=main.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+        syncs = [
+            asyncio.create_task(api.post("/v1/voices/sync-from-minio"))
+            for _ in range(2)
+        ]
+        # a blocked loop shows up in this sleep, so the clock starts before it
+        started = time.monotonic()
+        await asyncio.sleep(0.05)
+        health = await api.get("/health")
+        waited = time.monotonic() - started
+        responses = await asyncio.gather(*syncs)
+
+    assert health.status_code == 200
+    assert waited < 0.3
+    assert [r.status_code for r in responses] == [200, 200]
+    assert overlaps == [0, 0]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from pathlib import Path
@@ -19,6 +20,10 @@ router = APIRouter(prefix="/v1/voices", tags=["voicepacks"])
 
 _VALID_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 _WEIGHT_RE = re.compile(r"^([A-Za-z0-9_]+)\s*(?:\(\s*(-?\d+(?:\.\d+)?)\s*\))?$")
+
+
+# The sync writes files in a worker thread; two at once would race on them.
+_sync_lock = asyncio.Lock()
 
 
 class SaveCombinedRequest(BaseModel):
@@ -48,7 +53,8 @@ def _voices_dir() -> Path:
 async def sync_from_minio() -> dict:
     """Pull every voicepack from MinIO into the local voices_dir."""
     try:
-        result = sync_voicepacks(_voices_dir())
+        async with _sync_lock:
+            result = await asyncio.to_thread(sync_voicepacks, _voices_dir())
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except Exception as exc:
