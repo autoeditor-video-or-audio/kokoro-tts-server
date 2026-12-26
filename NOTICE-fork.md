@@ -2,7 +2,7 @@
 
 `autoeditor-video-or-audio/kokoro-tts-server` is a fork of
 [`remsky/Kokoro-FastAPI`](https://github.com/remsky/Kokoro-FastAPI)
-(Apache License 2.0), based on upstream release **`v0.9.0`**. Upstream's
+(Apache License 2.0), based on upstream release **`v0.11.0`**. Upstream's
 `api/src/` Python package is shipped verbatim; this fork adds:
 
 - `server_addons/` — extra FastAPI router mounted on top of the
@@ -20,6 +20,8 @@
       cache so a fresh `GET /v1/audio/voices` re-scans the directory.
     - Lifespan hook running an initial sync when
       `KOKORO_SYNC_ON_START=1`.
+    - The upstream `API_KEYS` check on the three routes above, because
+      upstream attaches it router by router.
 - `Dockerfile.gpu` and `Dockerfile.cpu` — mirror the upstream
   `docker/gpu/Dockerfile.optimized` / `docker/cpu/Dockerfile.optimized`
   multi-stage builds line for line (`uv sync --frozen`, Python 3.12),

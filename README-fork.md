@@ -1,7 +1,7 @@
 # kokoro-tts-server (fork)
 
 Drop-in replacement for `remsky/Kokoro-FastAPI` (based on upstream
-`v0.9.0`) with three operational deltas that the nifty-star sequencer
+`v0.11.0`) with three operational deltas that the nifty-star sequencer
 needs:
 
 1. **`ALLOW_LOCAL_VOICE_SAVING=true` is the new default**, so
@@ -22,6 +22,9 @@ needs:
    sync. A lifespan hook runs an initial sync if
    `KOKORO_SYNC_ON_START=1`.
 
+When `API_KEYS` is set, the fork routes require a key just like the
+upstream ones (`Authorization: Bearer`, `xi-api-key` or `X-API-Key`).
+
 Everything else is upstream: `/v1/audio/speech`, `/v1/audio/voices`,
 `/v1/audio/voices/combine`, `/v1/models`, etc. Upstream `api/src/` is
 never patched — the additions live in `server_addons/` and `ENV`.
@@ -35,7 +38,7 @@ image flavours per release tag:
 |------------------------|-----------------------------------------------------|----------------------------------------------|
 | `:vX.Y.Z-gpu`          | `nvcr.io/nvidia/cuda:12.6.3-cudnn-devel-ubuntu24.04` | NVIDIA host (CUDA 12.x driver installed)     |
 | `:latest-gpu`          | rolling pointer to the newest `-gpu` semver         | GPU host, no version pinning                  |
-| `:vX.Y.Z-cpu`          | `python:3.10-slim`                                  | CPU-only host (no NVIDIA hardware)            |
+| `:vX.Y.Z-cpu`          | `python:3.12-slim`                                  | CPU-only host (no NVIDIA hardware)            |
 | `:latest-cpu`          | rolling pointer to the newest `-cpu` semver         | CPU host, no version pinning                  |
 
 The CPU image is wall-clock slower per synthesis but runs on any x86_64
