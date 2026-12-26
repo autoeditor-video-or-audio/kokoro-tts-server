@@ -2,8 +2,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.src.core.config import settings
-from server_addons import main
-from server_addons import router as addons
+from server_addons import (
+    main,
+    router as addons,
+)
 
 KEY = "test-key"
 FORK_ROUTES = ("save-combined", "sync-from-minio", "reload")
