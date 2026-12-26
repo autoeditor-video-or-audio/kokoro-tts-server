@@ -24,13 +24,16 @@ websocket routes and optional API keys. Tracked in issue #3.
   `environment` list is fixed: `API_KEYS`, `SPEED_MODE`,
   `NORMALIZE_AUDIO`, `UNSPOKEN_INPUT_PAUSE_S`, `ENABLE_WEBSOCKET_TTS` and
   `MAX_REQUEST_BODY_MB`. Defaults equal upstream's.
+- Run the MinIO sync route off the event loop. Upstream v0.9.2 keeps the
+  server responsive during generation, and this call would still freeze it.
 - Document the new base version and settings.
 
 ## Impact
 
 - Affected specs: `kokoro-tts-server`. MODIFIED `Inference Surface
-  Inherited Verbatim`; ADDED `API Key Check Covers Fork Routes` and
-  `Upstream Settings Reach The Container`.
+  Inherited Verbatim`; ADDED `API Key Check Covers Fork Routes`,
+  `MinIO Sync Does Not Block The Server` and `Upstream Settings Reach The
+  Container`.
 - Affected code: everything under upstream ownership, plus
   `server_addons/main.py`, `server_addons/tests/`, `Dockerfile.gpu`,
   `Dockerfile.cpu`, both prod compose files, `.env.example`,

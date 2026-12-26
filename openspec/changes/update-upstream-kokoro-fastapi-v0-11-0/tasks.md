@@ -12,6 +12,8 @@
 - [x] 2.2 Apply `require_api_key` to the fork router
 - [x] 2.3 Port the jemalloc change to `Dockerfile.cpu`; update both headers
 - [x] 2.4 Pass the new settings through both prod compose files
+- [x] 2.5 Run the MinIO sync route off the event loop, one at a time, with
+      a test that fails first
 
 ## 3. Docs
 

@@ -69,7 +69,8 @@ error body as the upstream routes.
 #### Scenario: Key required when configured
 - **WHEN** `API_KEYS` holds at least one key and a client calls
   `save-combined`, `sync-from-minio` or `reload` without a valid key
-- **THEN** the server MUST answer HTTP 401 and MUST NOT run the operation
+- **THEN** the server MUST answer HTTP 401 to a well-formed request
+- **AND** MUST NOT run the operation, whatever the request body
 
 #### Scenario: Valid key accepted
 - **WHEN** `API_KEYS` holds a key and the client sends it as
@@ -79,6 +80,19 @@ error body as the upstream routes.
 #### Scenario: Open by default
 - **WHEN** `API_KEYS` is not set
 - **THEN** the fork routes MUST NOT require a key
+
+### Requirement: MinIO Sync Does Not Block The Server
+`POST /v1/voices/sync-from-minio` SHALL leave the server able to answer
+other requests while voicepacks are being downloaded, and SHALL run at
+most one sync at a time.
+
+#### Scenario: Other requests during a slow sync
+- **WHEN** a sync is waiting for MinIO and a client calls `GET /health`
+- **THEN** the server MUST answer without waiting for the sync to finish
+
+#### Scenario: Two syncs at once
+- **WHEN** a second sync is requested while one is running
+- **THEN** the second MUST start only after the first one ends
 
 ### Requirement: Upstream Settings Reach The Container
 Both fork prod compose files SHALL pass the upstream settings documented
