@@ -8,6 +8,7 @@
 #   - server_addons/ copied; baked voicepacks staged at /app/voices-baked
 #   - entrypoint seeds voices_dir and launches server_addons.main:app
 #   - ALLOW_LOCAL_VOICE_SAVING=true and MINIO_* ENV defaults
+#   - limits for what PyTorch keeps in memory
 
 # CUDA_VERSION is overridden per-arch in docker-bake.hcl (amd64=12.6.3, arm64=12.9.1).
 # The arm64 bump is required because pytorch.org/whl/cu126 has no aarch64 wheels.
@@ -114,6 +115,12 @@ RUN printf '%s\n' \
     > ./entrypoint.sh && chmod +x ./entrypoint.sh
 
 USER appuser
+
+# Every sentence has a size of its own, and by default PyTorch keeps what it
+# prepared for each one: memory that grows for hours, and pieces of video memory
+# that fit nothing else. Measured, neither limit makes the speech slower.
+ENV TORCH_CUDNN_V8_API_LRU_CACHE_LIMIT=2000 \
+    PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 # Set environment variables
 ENV PATH="/app/.venv/bin:$PATH" \

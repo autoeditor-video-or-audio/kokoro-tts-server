@@ -48,6 +48,13 @@
   would stop the server until the group ends. The queue clears the memory when
   it is short.
 
+- **Two limits for what PyTorch keeps, in the GPU image.** Every group has a size
+  of its own. PyTorch keeps the plan of each convolution for up to 10,000 sizes,
+  and memory grew for the whole run of 30 minutes; with 2,000 it is as fast.
+  Video memory was left in pieces that fit nothing else, up to 3.5 GB for one
+  instance; with `expandable_segments` it stays near what is in use. Both are
+  settings of PyTorch, so they are environment variables of the image.
+
 ## Alternatives not taken
 
 - A process of its own for the model: no gain with two instances, more memory
@@ -61,6 +68,6 @@
 - The empty space leaks into the sound. A test compares groups of mixed lengths
   with the same sentences one by one, with fixed noise.
 - The memory that PyTorch keeps for later grows without the check of upstream.
-  The run of 30 minutes watches it.
+  The run of 30 minutes watches it, and found it: see the next decision.
 - An update of the `kokoro` package changes one of the parts. The start check
   names it.
