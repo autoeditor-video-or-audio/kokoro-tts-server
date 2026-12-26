@@ -7,7 +7,8 @@ involved when the fork starts:
   arrival, and a client that reads slowly holds nobody back;
 - encoding and phonemes leave the event loop free;
 - a language is loaded once for the phoneme route;
-- a voice replaced on disk is loaded again.
+- a voice replaced on disk is loaded again;
+- the model does less work per sentence (`model.py`).
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from api.src.routers import development
 from api.src.services.audio import AudioService
 from api.src.services.tts_service import TTSService
 from api.src.structures.text_schemas import PhonemeRequest, PhonemeResponse
+from server_addons import model
 from server_addons.limits import ClientLeft, client_left
 
 # One worker each: the executor is the queue. The espeak library is not safe to
@@ -48,6 +50,7 @@ _REPLACED = (
     (KokoroV1, "_get_pipeline"),
     (KokoroV1, "_get_voice_tensor"),
     (KokoroV1, "forget_voice"),
+    (KokoroV1, "load_model"),
     (AudioService, "convert_audio"),
     (development, "KPipeline"),
     (development, "phonemize_text"),
@@ -191,7 +194,10 @@ def install() -> None:
                 "review server_addons/engine.py"
             )
 
+    model.install()
+
     convert_audio = AudioService.convert_audio
+    load_model = KokoroV1.load_model
     get_pipeline = KokoroV1._get_pipeline
     get_voice_tensor = KokoroV1._get_voice_tensor
     voice_versions: dict[str, tuple[int, int]] = {}
@@ -213,6 +219,10 @@ def install() -> None:
             voice_versions[voice_path] = version
         return await get_voice_tensor(self, voice_path)
 
+    async def load_and_prepare(self, path):
+        await load_model(self, path)
+        model.prepare(self._model)
+
     @wraps(convert_audio)
     async def convert_off_loop(*args, **kwargs):
         return await run_in(encoding_executor, _finish, convert_audio(*args, **kwargs))
@@ -222,5 +232,6 @@ def install() -> None:
     KokoroV1._iterate_off_loop = _iterate_off_loop
     KokoroV1._get_pipeline = get_or_load_later
     KokoroV1._get_voice_tensor = get_current_voice
+    KokoroV1.load_model = load_and_prepare
     AudioService.convert_audio = staticmethod(convert_off_loop)
     development.KPipeline = _language_pipeline

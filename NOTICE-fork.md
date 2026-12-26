@@ -27,6 +27,9 @@
       model, encoding and phonemes outside the event loop, one pipeline
       per language for `POST /dev/phonemize`, and voices replaced on disk
       loaded again.
+    - `model.py` — replaces one layer of the installed `kokoro` package
+      with the same maths in fewer steps, and builds the weights once per
+      load.
     - `limits.py` — `503` above `MAX_ACTIVE_SPEECH_REQUESTS`, and the end
       of a request whose client left. The status line waits for the
       first audio.
@@ -61,6 +64,9 @@ the new `ALLOW_LOCAL_VOICE_SAVING=true` env default. Rebases against
 still exists as an importable FastAPI instance and that
 `VoiceManager.load_voice(name)` still expects a bare voicepack name. The
 functions replaced by `server_addons/engine.py` must also be compared with
-the new release; the server refuses to start when one of them is gone.
+the new release; the server refuses to start when one of them is gone. It
+also refuses when a `kokoro` update changes the layers that
+`server_addons/model.py` was written for: compare them, adapt the module and
+its tests, and only then update the hashes in it.
 
 Apache 2.0 is preserved in `LICENSE`.
