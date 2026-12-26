@@ -36,6 +36,8 @@ services:
       - UNSPOKEN_INPUT_PAUSE_S=${UNSPOKEN_INPUT_PAUSE_S:-0.3}
       - ENABLE_WEBSOCKET_TTS=${ENABLE_WEBSOCKET_TTS:-true}
       - MAX_REQUEST_BODY_MB=${MAX_REQUEST_BODY_MB:-32}
+      # Fork setting: 503 above this many speech requests at once; 0 for no limit.
+      - MAX_ACTIVE_SPEECH_REQUESTS=${MAX_ACTIVE_SPEECH_REQUESTS:-48}
       - USE_GPU=false
       - DEVICE=cpu
     volumes:

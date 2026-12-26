@@ -22,6 +22,13 @@
       `KOKORO_SYNC_ON_START=1`.
     - The upstream `API_KEYS` check on the three routes above, because
       upstream attaches it router by router.
+    - `engine.py` — replaces a few upstream functions when the fork
+      starts, so that no request stops the others: one queue for the
+      model, encoding and phonemes outside the event loop, one pipeline
+      per language for `POST /dev/phonemize`.
+    - `limits.py` — `503` above `MAX_ACTIVE_SPEECH_REQUESTS`, and the end
+      of a request whose client left. The status line waits for the
+      first audio.
 - `Dockerfile.gpu` and `Dockerfile.cpu` — mirror the upstream
   `docker/gpu/Dockerfile.optimized` / `docker/cpu/Dockerfile.optimized`
   multi-stage builds line for line (`uv sync --frozen`, Python 3.12),
@@ -49,6 +56,8 @@ Upstream `api/src/` is never patched in place. Pydantic-settings reads
 the new `ALLOW_LOCAL_VOICE_SAVING=true` env default. Rebases against
 `remsky/Kokoro-FastAPI` only need to verify that `api.src.main:app`
 still exists as an importable FastAPI instance and that
-`VoiceManager.load_voice(name)` still expects a bare voicepack name.
+`VoiceManager.load_voice(name)` still expects a bare voicepack name. The
+functions replaced by `server_addons/engine.py` must also be compared with
+the new release; the server refuses to start when one of them is gone.
 
 Apache 2.0 is preserved in `LICENSE`.
