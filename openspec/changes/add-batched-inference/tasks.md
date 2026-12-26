@@ -31,7 +31,7 @@
 - [x] 4.3 Load over HTTP against `v0.8.0`, two instances each, three runs
       alternating
 - [x] 4.4 Sound: the 72 voices, speeds 0.5, 2 and 4, Portuguese and English
-- [ ] 4.5 A person listens to Portuguese samples of both versions
+- [x] 4.5 A person listens to Portuguese samples of both versions
 - [x] 4.6 A test container limited to a part of the card, so that a group does
       not fit in it, and 30 minutes of load
 - [x] 4.7 `openspec validate add-batched-inference --strict`
