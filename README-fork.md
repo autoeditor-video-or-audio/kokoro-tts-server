@@ -96,15 +96,24 @@ the model free is spoken at once, as before. There is nothing to configure, and
 a CPU still speaks one at a time, because groups gained nothing there.
 
 Two instances of each version on an RTX 4080, with short and medium sentences in
-Portuguese and English. Each number is the median of three runs of 10 seconds
-that alternate the two versions:
+Portuguese and English at normal speed. Each number is the median of four runs
+of 10 seconds that alternate the two versions:
 
 | Situation | `v0.8.0` | Now |
 |---|---|---|
-| 16 requests at once | 19.9 per second | 33.7 per second |
-| 24 requests arriving per second, first audio | 422 ms | 225 ms |
-| 16 requests arriving per second, first audio | 111 ms | 112 ms |
-| One request alone, first audio | 68 ms | 67 ms |
+| 16 requests at once | 19.5 per second | 29.6 per second |
+| 24 requests arriving per second, first audio | 732 ms | 292 ms |
+| 16 requests arriving per second, first audio | 168 ms | 138 ms |
+| One request alone, first audio | 97 ms | 79 ms |
+
+Other programs were using the machine, so the times of both versions varied a
+lot. With the machine calm, the last two rows are the same in both versions,
+about 105 ms and 70 ms: groups help when there is a queue, and only then.
+
+The gain is smaller with long texts and mixed speeds, because fewer waiting
+sentences have a similar length. With texts of 1 to 6 sentences, speeds from 0.5
+to 4 and three formats, 16 requests at once went from 10.5 to 11.4 per second
+(median of three runs).
 
 In a group, each sentence has the same duration and the same word times as
 alone, in all 72 voices and at speeds 0.5, 1, 2 and 4. The random noise of the
@@ -115,8 +124,8 @@ A group that does not fit in the memory of the card is spoken one by one, and
 every request is answered. The groups were not tested on an AMD card.
 
 In 30 minutes of mixed load, one instance gave 16,300 answers and no error. It
-used 2.2 GB of memory, the same from the middle to the end, and about 1.8 GB of
-video memory. `Dockerfile.gpu` sets two limits for that, on what PyTorch keeps
+used 2.2 GiB of memory, the same from the middle to the end, and about 1.8 GB of
+video memory. The highest memory seen in any run was 2.3 GiB. `Dockerfile.gpu` sets two limits for that, on what PyTorch keeps
 for each size of audio. Outside the image, set them too:
 `TORCH_CUDNN_V8_API_LRU_CACHE_LIMIT=2000` and
 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
@@ -212,9 +221,11 @@ How many instances:
 
 One request alone takes the same as without the balancer: about 90 ms on the
 GPU. On the CPU it takes 0.9 s with 8 threads, 0.9 s with 4 and 1.6 s with 2.
-Two instances are a good start for one GPU.
+Two instances are a good start for one GPU. These numbers are from `v0.8.0`,
+before sentences were spoken in groups: two instances now answer about 30 short
+requests per second on the same card.
 
-On a GPU, each instance uses about 2.2 GB of memory and 1.8 GB of video memory
+On a GPU, each instance uses about 2.2 GiB of memory and 1.8 GB of video memory
 under load, and three already compete for the same card. On a CPU, choose the
 threads per instance with `KOKORO_CPU_THREADS`; instances times threads should
 not pass the number of cores. More instances with fewer threads speak more in

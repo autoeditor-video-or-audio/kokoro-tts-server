@@ -50,12 +50,13 @@
 
 - **Limits for what PyTorch keeps, on a GPU.** Every group has a size of its own,
   and PyTorch keeps something for each. The first run of 30 minutes grew all the
-  way, to 2.7 GB of memory and 3.5 GB of video memory. Three limits, none of
-  which makes the speech slower: 2,000 plans of convolutions instead of 10,000,
+  way, to 2.7 GB of memory and 3.5 GB of video memory. Three limits: 2,000 plans of convolutions instead of 10,000,
   `expandable_segments`, so that video memory is not left in pieces that fit
   nothing else, and 100 plans of the Fourier transform instead of 4,096. PyTorch
   reads the first two from the environment, so they are in the GPU image. The
-  third is set when the model loads.
+  third is set when the model loads. The image with and without the first two,
+  alternating, gave the same: 23.5 short requests per second at 12 at once, the
+  median of three runs each. The third was only measured as part of the whole.
 
 ## Alternatives not taken
 
