@@ -31,6 +31,13 @@ services:
       - MINIO_BUCKET=${MINIO_BUCKET:-tts-training}
       - MINIO_VOICEPACK_PREFIX=${MINIO_VOICEPACK_PREFIX:-voicepacks/}
       - MINIO_SECURE=${MINIO_SECURE:-false}
+      # Upstream settings, with upstream's defaults. API_KEYS is a JSON list.
+      - API_KEYS=${API_KEYS:-[]}
+      - SPEED_MODE=${SPEED_MODE:-model}
+      - NORMALIZE_AUDIO=${NORMALIZE_AUDIO:-false}
+      - UNSPOKEN_INPUT_PAUSE_S=${UNSPOKEN_INPUT_PAUSE_S:-0.3}
+      - ENABLE_WEBSOCKET_TTS=${ENABLE_WEBSOCKET_TTS:-true}
+      - MAX_REQUEST_BODY_MB=${MAX_REQUEST_BODY_MB:-32}
       - USE_GPU=true
       - DEVICE=gpu
       - NVIDIA_VISIBLE_DEVICES=all
