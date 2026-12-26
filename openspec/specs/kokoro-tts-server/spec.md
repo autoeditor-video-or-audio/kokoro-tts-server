@@ -147,9 +147,11 @@ in `.env.example` to the container, with upstream's defaults.
 - **THEN** the server MUST start and use upstream's default values
 
 ### Requirement: No Client Stops The Others
-The server SHALL run the model for one sentence at a time, in order of
-arrival, and SHALL NOT let a client that reads slowly keep the others
-waiting.
+On a CPU the server SHALL speak the waiting sentences one at a time, in order of
+arrival. On a GPU it SHALL speak them in groups: the sentence that waits the
+longest is always in the next group, and the others may go before sentences that
+arrived earlier. The server SHALL NOT let a client that reads slowly keep the
+others waiting.
 
 #### Scenario: Clients that stop reading
 - **WHEN** more clients than the old limit of four ask for a long audio and
@@ -164,7 +166,8 @@ waiting.
 
 #### Scenario: Client that leaves the queue
 - **WHEN** a client leaves before its next sentence starts
-- **THEN** that sentence MUST NOT be generated, with `stream` true or false
+- **THEN** that sentence MUST NOT be generated, with `stream` true or false,
+  also when others that waited with it are
 
 ### Requirement: Event Loop Stays Free
 Audio encoding, `POST /dev/phonemize` and `POST /dev/generate_from_phonemes`
@@ -350,4 +353,29 @@ compute the sound generator without changing what is heard.
 - **WHEN** the installed `kokoro` package has different code in a layer that
   the fork replaces
 - **THEN** the server MUST NOT start, and the error MUST name that layer
+
+### Requirement: Waiting Sentences Are Spoken Together
+On a GPU the server SHALL speak sentences that are already waiting together, up
+to 8 of similar length, without changing what is heard and without holding a
+sentence back to form a group.
+
+#### Scenario: Sentence that is alone
+- **WHEN** a sentence arrives and the model is free
+- **THEN** the server MUST speak it at once
+
+#### Scenario: Same audio in a group
+- **WHEN** sentences of different lengths, voices and speeds are spoken in one
+  group
+- **THEN** each one MUST have the same number of samples as when spoken alone
+- **AND** word times MUST be the same
+
+#### Scenario: Group that does not fit in the memory of the card
+- **WHEN** a group fails for lack of memory
+- **THEN** its sentences MUST be spoken one at a time, and every request
+  answered
+
+#### Scenario: Sentence that causes an error
+- **WHEN** one sentence of a group causes an error
+- **THEN** only its request MUST fail, and the server MUST answer the next ones
+- **AND** audio of that request made before the error MUST still be delivered
 
