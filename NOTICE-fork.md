@@ -25,7 +25,8 @@
     - `engine.py` — replaces a few upstream functions when the fork
       starts, so that no request stops the others: one queue for the
       model, encoding and phonemes outside the event loop, one pipeline
-      per language for `POST /dev/phonemize`.
+      per language for `POST /dev/phonemize`, and voices replaced on disk
+      loaded again.
     - `limits.py` — `503` above `MAX_ACTIVE_SPEECH_REQUESTS`, and the end
       of a request whose client left. The status line waits for the
       first audio.
@@ -43,6 +44,8 @@
   `helm/`, `k8s/`, `.env.example` — operational manifests matching
   the nifty-star sibling-fork pattern. The shared `.env.example`
   documents the `KOKORO_IMAGE_TAG=latest-{gpu,cpu}` switch.
+- `docker-compose.cluster.yml` and `balancer/haproxy.cfg` — several
+  instances behind one port, as an addition to either prod compose file.
 - `.github/workflows/ci.yml` — semantic-release + a dual matrix that
   publishes `ghcr.io/autoeditor-video-or-audio/kokoro-tts-server:vX.Y.Z-gpu`
   AND `:vX.Y.Z-cpu` (plus the rolling `:latest-gpu` / `:latest-cpu`

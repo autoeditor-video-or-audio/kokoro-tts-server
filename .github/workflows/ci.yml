@@ -203,11 +203,19 @@ jobs:
     permissions:
       packages: write
     steps:
-      - name: Delete old kokoro-tts-server versions (keep 10)
-        uses: actions/delete-package-versions@v5
-        with:
-          package-name: kokoro-tts-server
-          package-type: container
-          owner: ${{ github.repository_owner }}
-          min-versions-to-keep: 10
-          ignore-versions: '^latest-(gpu|cpu)$'
+      # An image takes one to three package entries, so entries are not counted.
+      # Everything as old as the fourth newest version goes.
+      - name: Delete old kokoro-tts-server versions (keep 3)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE: /orgs/${{ github.repository_owner }}/packages/container/kokoro-tts-server/versions
+        run: |
+          gh api --paginate "$PACKAGE?per_page=100" | jq -rs '
+            add
+            | ([.[] | .created_at as $at | .metadata.container.tags[]
+                | select(test("^v[0-9.]+-(gpu|cpu)$"))
+                | {version: sub("-(gpu|cpu)$"; ""), at: $at}]
+               | group_by(.version) | map(max_by(.at)) | sort_by(.at) | reverse
+               | .[3].at // "") as $cutoff
+            | .[] | select(.created_at <= $cutoff) | .id' > old_ids
+          while read -r id; do gh api -X DELETE "$PACKAGE/$id"; done < old_ids

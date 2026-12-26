@@ -6,13 +6,15 @@ involved when the fork starts:
 - the model runs on a thread of its own, one sentence at a time, in order of
   arrival, and a client that reads slowly holds nobody back;
 - encoding and phonemes leave the event loop free;
-- a language is loaded once for the phoneme route.
+- a language is loaded once for the phoneme route;
+- a voice replaced on disk is loaded again.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import os
 from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import aclosing, nullcontext
 from functools import lru_cache, wraps
@@ -44,6 +46,8 @@ _REPLACED = (
     (TTSService, "generate_from_phonemes"),
     (KokoroV1, "_iterate_off_loop"),
     (KokoroV1, "_get_pipeline"),
+    (KokoroV1, "_get_voice_tensor"),
+    (KokoroV1, "forget_voice"),
     (AudioService, "convert_audio"),
     (development, "KPipeline"),
     (development, "phonemize_text"),
@@ -189,11 +193,25 @@ def install() -> None:
 
     convert_audio = AudioService.convert_audio
     get_pipeline = KokoroV1._get_pipeline
+    get_voice_tensor = KokoroV1._get_voice_tensor
+    voice_versions: dict[str, tuple[int, int]] = {}
 
     def get_or_load_later(self, lang_code):
         if lang_code in self._pipelines:
             return get_pipeline(self, lang_code)
         return _PipelineToLoad(lambda: get_pipeline(self, lang_code))
+
+    async def get_current_voice(self, voice_path):
+        # another instance, or a save under the same name, may have replaced it
+        try:
+            file = os.stat(voice_path)
+            version = (file.st_ino, file.st_mtime_ns)
+        except OSError:
+            version = voice_versions.get(voice_path)  # upstream decides what to do
+        if voice_versions.get(voice_path) != version:
+            self.forget_voice(voice_path)
+            voice_versions[voice_path] = version
+        return await get_voice_tensor(self, voice_path)
 
     @wraps(convert_audio)
     async def convert_off_loop(*args, **kwargs):
@@ -203,5 +221,6 @@ def install() -> None:
     TTSService.generate_from_phonemes = _generate_from_phonemes
     KokoroV1._iterate_off_loop = _iterate_off_loop
     KokoroV1._get_pipeline = get_or_load_later
+    KokoroV1._get_voice_tensor = get_current_voice
     AudioService.convert_audio = staticmethod(convert_off_loop)
     development.KPipeline = _language_pipeline

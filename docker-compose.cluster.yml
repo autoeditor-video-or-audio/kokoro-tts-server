@@ -1,0 +1,39 @@
+# Several instances behind one port. An addition to one of the prod files:
+#
+#   docker compose --env-file .env -f docker-compose.gpu.prod.yml \
+#       -f docker-compose.cluster.yml up -d --scale kokoro-tts-server=2
+#
+# Run it again with another number to add or remove instances. The balancer
+# finds them by itself. On a CPU host use docker-compose.cpu.prod.yml.
+
+services:
+  kokoro-tts-server:
+    container_name: !reset null
+    ports: !reset []
+    environment:
+      # Threads per instance on CPU. Instances times threads should not pass
+      # the number of cores.
+      - OMP_NUM_THREADS=${KOKORO_CPU_THREADS:-4}
+      # the default of 3 files is for one instance, and here all share them
+      - MAX_TEMP_DIR_COUNT=30
+    volumes:
+      # a download link is answered by any instance
+      - kokoro-temp:/app/api/temp_files
+    # time to finish the answers under way when an instance is removed
+    stop_grace_period: 60s
+    healthcheck:
+      interval: 10s
+
+  balancer:
+    image: haproxy:3.2-alpine
+    ports:
+      - "${KOKORO_PORT:-8880}:8880"
+    environment:
+      - KOKORO_INSTANCES=kokoro-tts-server:8880
+      - MAX_ACTIVE_SPEECH_REQUESTS=${MAX_ACTIVE_SPEECH_REQUESTS:-48}
+    volumes:
+      - ./balancer/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    restart: unless-stopped
+
+volumes:
+  kokoro-temp: {}

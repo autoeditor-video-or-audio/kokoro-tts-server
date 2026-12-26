@@ -57,7 +57,7 @@ RUN apt-get update -y && \
     mkdir -p /usr/share/espeak-ng-data && \
     ln -s /usr/lib/*/espeak-ng-data/* /usr/share/espeak-ng-data/ && \
     useradd -m -u 1001 appuser && \
-    mkdir -p /app/api/src/models/v1_0 && \
+    mkdir -p /app/api/src/models/v1_0 /app/api/temp_files && \
     chown -R appuser:appuser /app
 
 WORKDIR /app
