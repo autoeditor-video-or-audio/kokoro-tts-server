@@ -20,18 +20,18 @@
 
 ## 3. Docs
 
-- [ ] 3.1 `README-fork.md`: measured numbers and memory per instance;
+- [x] 3.1 `README-fork.md`: measured numbers and memory per instance;
       `NOTICE-fork.md`: what to compare after an update
 
 ## 4. Validation
 
-- [ ] 4.1 Fork and upstream suites
+- [x] 4.1 Fork and upstream suites
 - [x] 4.2 Both images build and speak: formats, speeds, blend, captions,
       websocket, unload and reload
 - [x] 4.3 Load over HTTP against `v0.8.0`, two instances each, three runs
       alternating
 - [x] 4.4 Sound: the 72 voices, speeds 0.5, 2 and 4, Portuguese and English
 - [ ] 4.5 A person listens to Portuguese samples of both versions
-- [ ] 4.6 A test container limited to a part of the card, so that a group does
+- [x] 4.6 A test container limited to a part of the card, so that a group does
       not fit in it, and 30 minutes of load
 - [x] 4.7 `openspec validate add-batched-inference --strict`

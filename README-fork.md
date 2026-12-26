@@ -108,11 +108,18 @@ that alternate the two versions:
 
 In a group, each sentence has the same duration and the same word times as
 alone, in all 72 voices and at speeds 0.5, 1, 2 and 4. The random noise of the
-model makes two runs of the same sentence differ by 0.39 dB; a run in a group
-and one alone differ by 0.42 dB.
+model makes two runs of `v0.8.0` differ by 0.40 dB in Portuguese; `v0.8.0` and
+this version differ by 0.42 dB.
 
 A group that does not fit in the memory of the card is spoken one by one, and
 every request is answered. The groups were not tested on an AMD card.
+
+In 30 minutes of mixed load, one instance gave 16,300 answers and no error. It
+used 2.2 GB of memory, the same from the middle to the end, and about 1.8 GB of
+video memory. `Dockerfile.gpu` sets two limits for that, on what PyTorch keeps
+for each size of audio. Outside the image, set them too:
+`TORCH_CUDNN_V8_API_LRU_CACHE_LIMIT=2000` and
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
 
 ## Image flavours
 
@@ -207,8 +214,8 @@ One request alone takes the same as without the balancer: about 90 ms on the
 GPU. On the CPU it takes 0.9 s with 8 threads, 0.9 s with 4 and 1.6 s with 2.
 Two instances are a good start for one GPU.
 
-On a GPU, each instance uses about 2.1 GB of memory and up to 2.2 GB of video
-memory under load, and three already compete for the same card. On a CPU, choose the
+On a GPU, each instance uses about 2.2 GB of memory and 1.8 GB of video memory
+under load, and three already compete for the same card. On a CPU, choose the
 threads per instance with `KOKORO_CPU_THREADS`; instances times threads should
 not pass the number of cores. More instances with fewer threads speak more in
 total, and each sentence takes longer.
