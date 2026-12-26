@@ -159,8 +159,11 @@ async def _iterate_off_loop(self: KokoroV1, results):
 
 # --- groups of sentences, on a GPU -------------------------------------------
 
+# Measured on an RTX 4080. Up to this room, in phonemes at speed 1 with the
+# padding, a group takes about a quarter of a second and 2 GB of video memory.
+# Larger ones gain little per sentence.
+# lean: constants -> settings when a card of another size is used
 MOST_TOGETHER = 8
-# lean: from the prototype, in phonemes at speed 1 -> measured again before release
 ROOM = 1200
 SIMILAR = 3  # the longest takes at most this many times as long as the shortest
 phoneme_lock = threading.Lock()
