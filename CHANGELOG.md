@@ -1,3 +1,11 @@
+# [0.8.0](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/compare/v0.7.0...v0.8.0) (2026-12-26)
+
+
+### Features
+
+* keep the server answering under heavy use ([b2b8570](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/commit/b2b85702cabfd4113a741ce2d6a6f71fe93d4f77))
+* share the requests between several instances ([95cc01c](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/commit/95cc01c5495c7b9ecb8204f60aa1f393684248f4))
+
 # [0.7.0](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/compare/v0.6.0...v0.7.0) (2026-12-26)
 
 
