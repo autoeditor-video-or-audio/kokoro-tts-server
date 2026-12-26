@@ -3,8 +3,9 @@
 Upstream files are never patched, so this module replaces the functions
 involved when the fork starts:
 
-- the model runs on a thread of its own, one sentence at a time, in order of
-  arrival, and a client that reads slowly holds nobody back;
+- the model runs on a thread of its own, and a client that reads slowly holds
+  nobody back. A CPU speaks one sentence at a time, in order of arrival. A GPU
+  speaks the ones that are waiting in groups (`batch.py`);
 - encoding and phonemes leave the event loop free;
 - a language is loaded once for the phoneme route;
 - a voice replaced on disk is loaded again;
@@ -15,30 +16,37 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import logging
 import os
-from concurrent.futures import Executor, ThreadPoolExecutor
+import threading
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import aclosing, nullcontext
 from functools import lru_cache, wraps
 from time import perf_counter
 from typing import Any, Callable, Coroutine, Optional
 
 import anyio
+import torch
 from fastapi import APIRouter
-from kokoro import KPipeline
+from kokoro import KModel, KPipeline
 from kokoro.pipeline import ALIASES
 
 from api.src.core.config import settings
+from api.src.inference import kokoro_v1
 from api.src.inference.kokoro_v1 import KokoroV1
 from api.src.routers import development
 from api.src.services.audio import AudioService
 from api.src.services.tts_service import TTSService
 from api.src.structures.text_schemas import PhonemeRequest, PhonemeResponse
-from server_addons import model
+from server_addons import batch, model
 from server_addons.limits import ClientLeft, client_left
+
+logger = logging.getLogger(__name__)
 
 # One worker each: the executor is the queue. The espeak library is not safe to
 # use from several threads either, so phonemes take turns as well.
 inference_executor = ThreadPoolExecutor(1, thread_name_prefix="inference")
+text_executor = ThreadPoolExecutor(1, thread_name_prefix="text")  # with a GPU
 phoneme_executor = ThreadPoolExecutor(1, thread_name_prefix="phonemes")
 # Apart from the shared pool, which file reads need
 encoding_executor = ThreadPoolExecutor(4, thread_name_prefix="encoding")
@@ -51,6 +59,7 @@ _REPLACED = (
     (KokoroV1, "_get_voice_tensor"),
     (KokoroV1, "forget_voice"),
     (KokoroV1, "load_model"),
+    (kokoro_v1, "_espeak_word_timestamps"),
     (AudioService, "convert_audio"),
     (development, "KPipeline"),
     (development, "phonemize_text"),
@@ -68,6 +77,10 @@ async def run_in(
     Work that has not started when `left` is set is skipped too, with `ClientLeft`.
     """
     work = executor.submit(contextvars.copy_context().run, function, *args)
+    return await _result_of(work, left)
+
+
+async def _result_of(work: Future, left: Optional[asyncio.Event]) -> Any:
     leaving = asyncio.create_task(left.wait()) if left else None
     if leaving:
         # does nothing once the work has started
@@ -114,6 +127,11 @@ async def _iterate_off_loop(self: KokoroV1, results):
     left = client_left.get()
     if left and left.is_set():
         raise ClientLeft
+    if self._device == "cuda":
+        async with aclosing(_iterate_in_groups(results, left)) as spoken:
+            async for result in spoken:
+                yield result
+        return
 
     def speak():
         spoken = []
@@ -130,6 +148,162 @@ async def _iterate_off_loop(self: KokoroV1, results):
         yield result
     if error:
         raise error
+
+
+# --- groups of sentences, on a GPU -------------------------------------------
+
+MOST_TOGETHER = 8
+# lean: from the prototype, in phonemes at speed 1 -> measured again before release
+ROOM = 1200
+phoneme_lock = threading.Lock()
+
+
+class _Waiting:
+    """A sentence in the queue. Its future can be cancelled until it is taken."""
+
+    def __init__(self, kokoro: KModel, sentence: batch.Sentence):
+        self.kokoro = kokoro
+        self.sentence = sentence
+        self.work = Future()
+        # slow speech gives more audio for the same phonemes
+        self.size = len(sentence.tokens) / sentence.speed
+
+
+class _GroupQueue:
+    """Whoever has waited the longest speaks next, with others of similar size."""
+
+    def __init__(self):
+        self._waiting: list[_Waiting] = []
+        self._lock = threading.Lock()
+
+    def add(self, kokoro: KModel, sentence: batch.Sentence) -> Future:
+        waiting = _Waiting(kokoro, sentence)
+        with self._lock:
+            self._waiting.append(waiting)
+        # One turn for each sentence. Those of a group leave turns with nothing to do.
+        inference_executor.submit(self._speak_next)
+        return waiting.work
+
+    def _take(self) -> list[_Waiting]:
+        with self._lock:
+            waiting = [w for w in self._waiting if not w.work.cancelled()]
+            if not waiting:
+                self._waiting = []
+                return []
+            oldest, *others = waiting
+            group, largest = [oldest], oldest.size
+            for other in sorted(others, key=lambda w: abs(w.size - oldest.size)):
+                size = max(largest, other.size)
+                if len(group) < MOST_TOGETHER and (len(group) + 1) * size <= ROOM:
+                    group.append(other)
+                    largest = size
+            self._waiting = [w for w in others if w not in group]
+        return [w for w in group if w.work.set_running_or_notify_cancel()]
+
+    def _speak_next(self) -> None:
+        group = self._take()
+        if len(group) > 1:
+            try:
+                sentences = [w.sentence for w in group]
+                spoken = batch.speak_together(group[0].kokoro, sentences)
+            except Exception as error:
+                logger.warning(
+                    "%d sentences are spoken one by one, together they failed: %r",
+                    len(group),
+                    error,
+                )
+            else:
+                for waiting, result in zip(group, spoken):
+                    waiting.work.set_result(result)
+                return
+            # after the error is gone, because it holds what it was computing
+            torch.cuda.empty_cache()
+        for waiting in group:
+            try:
+                result = batch.speak_one(waiting.kokoro, waiting.sentence)
+            except Exception as error:
+                waiting.work.set_exception(error)
+            else:
+                waiting.work.set_result(result)
+
+
+group_queue = _GroupQueue()
+
+
+class _Notes:
+    """In the place of the model, writes down what it is asked to speak."""
+
+    device = torch.device("cpu")
+
+    def __init__(self, kokoro: KModel):
+        self._vocab = kokoro.vocab
+        self._longest = kokoro.context_length
+        self.sentence: Optional[batch.Sentence] = None
+
+    def __call__(self, phonemes, style, speed=1, return_output=False):
+        known = [self._vocab[p] for p in phonemes if p in self._vocab]
+        if len(known) + 2 > self._longest:
+            raise ValueError(f"{len(known)} phonemes are too many for one sentence")
+        self.sentence = batch.Sentence(torch.tensor([0, *known, 0]), style, speed)
+        return KModel.Output(audio=None)
+
+
+class _PhonemesFirst:
+    """A pipeline that only turns text into phonemes, when `_iterate_in_groups` asks."""
+
+    def __init__(self, load: Callable[[], KPipeline], kokoro: KModel):
+        self._load = load
+        self._kokoro = kokoro
+
+    def __call__(self, text, **kwargs):
+        return self._later(lambda pipeline: pipeline, text, kwargs)
+
+    def generate_from_tokens(self, tokens, **kwargs):
+        return self._later(
+            lambda pipeline: pipeline.generate_from_tokens, tokens, kwargs
+        )
+
+    def _later(self, method, text, kwargs):
+        def write_down():
+            speak = method(self._load())
+            notes, noted = _Notes(self._kokoro), []
+            try:
+                with phoneme_lock:
+                    for result in speak(text, **{**kwargs, "model": notes}):
+                        noted.append((result, notes.sentence))
+            except Exception as error:
+                return self._kokoro, noted, error
+            return self._kokoro, noted, None
+
+        return write_down
+
+    @property
+    def g2p(self):
+        return self._load().g2p  # upstream reads it after the first result
+
+
+async def _iterate_in_groups(write_down, left):
+    """The phonemes of the whole chunk, and then its sentences through the queue."""
+    kokoro, noted, error = await run_in(text_executor, write_down, left=left)
+    if left and left.is_set():
+        raise ClientLeft
+    works = [group_queue.add(kokoro, sentence) for _, sentence in noted]
+    try:
+        for (result, _), work in zip(noted, works):
+            audio, durations = await _result_of(work, left)
+            result.output = KModel.Output(audio=audio, pred_dur=durations)
+            if result.tokens:
+                KPipeline.join_timestamps(result.tokens, durations)
+            yield result
+    finally:
+        for work in works:
+            if not work.cancel():
+                await _wait_for_end(work)
+    if error:
+        raise error
+
+
+# ------------------------------------------------------------------------------
 
 
 class _PipelineToLoad:
@@ -200,9 +374,12 @@ def install() -> None:
     load_model = KokoroV1.load_model
     get_pipeline = KokoroV1._get_pipeline
     get_voice_tensor = KokoroV1._get_voice_tensor
+    word_timestamps = kokoro_v1._espeak_word_timestamps
     voice_versions: dict[str, tuple[int, int]] = {}
 
     def get_or_load_later(self, lang_code):
+        if self._device == "cuda" and self._model:
+            return _PhonemesFirst(lambda: get_pipeline(self, lang_code), self._model)
         if lang_code in self._pipelines:
             return get_pipeline(self, lang_code)
         return _PipelineToLoad(lambda: get_pipeline(self, lang_code))
@@ -223,6 +400,15 @@ def install() -> None:
         await load_model(self, path)
         model.prepare(self._model)
 
+    @wraps(word_timestamps)
+    def word_timestamps_in_turn(graphemes, phonemes, pred_dur, g2p=None):
+        # Called in the event loop. Only a text with numbers asks for phonemes.
+        def in_turn(word):
+            with phoneme_lock:
+                return g2p(word)
+
+        return word_timestamps(graphemes, phonemes, pred_dur, g2p=g2p and in_turn)
+
     @wraps(convert_audio)
     async def convert_off_loop(*args, **kwargs):
         return await run_in(encoding_executor, _finish, convert_audio(*args, **kwargs))
@@ -233,5 +419,6 @@ def install() -> None:
     KokoroV1._get_pipeline = get_or_load_later
     KokoroV1._get_voice_tensor = get_current_voice
     KokoroV1.load_model = load_and_prepare
+    kokoro_v1._espeak_word_timestamps = word_timestamps_in_turn
     AudioService.convert_audio = staticmethod(convert_off_loop)
     development.KPipeline = _language_pipeline

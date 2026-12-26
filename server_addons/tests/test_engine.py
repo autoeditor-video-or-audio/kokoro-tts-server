@@ -11,13 +11,14 @@ import pytest
 import torch
 
 from api.src.core.config import settings
+from api.src.inference import kokoro_v1
 from api.src.inference.kokoro_v1 import KokoroV1
 from api.src.inference.model_manager import ModelManager
 from api.src.routers import development, openai_compatible
 from api.src.services.audio import AudioFilterStream, AudioService
 from api.src.services.streaming_audio_writer import StreamingAudioWriter
 from api.src.services.tts_service import TTSService
-from server_addons import engine, main
+from server_addons import batch, engine, main
 from server_addons.limits import SpeechRequestLimit
 
 SPEECH = "/v1/audio/speech"
@@ -56,13 +57,86 @@ class FakePipeline:
         return self._speak(tokens)
 
 
-@pytest.fixture
-def pipeline(monkeypatch):
-    fake = FakePipeline()
+class FakeGroupPipeline(FakePipeline):
+    """The same for a GPU: the text first, and then `batch` speaks it.
+
+    The text goes where the voice would, to be recognised when it is spoken.
+    """
+
+    vocab = {chr(i): 1 for i in range(32, 0x300)}  # it is also the fake model
+    context_length = 512
+
+    def __init__(self):
+        super().__init__()
+        self.groups = []
+        self.broken = None  # called with the texts, may raise
+
+    def _speak(self, text, model=None, speed=1.0, **_):
+        model(text, text, speed)
+        yield SimpleNamespace(
+            graphemes=text, phonemes=text, tokens=None, pred_dur=None, output=None
+        )
+
+    def __call__(self, text, **kwargs):
+        return map(WithAudio, self._speak(text, **kwargs))
+
+    generate_from_tokens = __call__
+
+    def speak_together(self, _, sentences):
+        texts = [s.style.strip() for s in sentences]
+        self.running += 1
+        self.overlapped |= self.running > 1
+        self.spoken += texts
+        self.groups.append(texts)
+        self.gate.wait(10)
+        time.sleep(0.005)
+        self.running -= 1
+        if self.broken:
+            self.broken(texts)
+        audio = torch.sin(torch.arange(12000) / 20) * 0.5
+        return [(audio, torch.ones(len(s.tokens))) for s in sentences]
+
+    def speak_one(self, model, sentence):
+        return self.speak_together(model, [sentence])[0]
+
+
+class WithAudio:
+    """`KPipeline.Result`: its audio is the one of its output."""
+
+    def __init__(self, result):
+        self.__dict__.update(result.__dict__)
+
+    @property
+    def audio(self):
+        return self.output.audio
+
+
+def use_groups(backend, fake, monkeypatch):
+    backend._device = "cuda"
+    backend._get_pipeline = lambda _: engine._PhonemesFirst(lambda: fake, fake)
+    monkeypatch.setattr(batch, "speak_one", fake.speak_one)
+    monkeypatch.setattr(batch, "speak_together", fake.speak_together)
+    # there may be no GPU where the tests run
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+
+    async def voice(path, device):
+        return torch.zeros(1)
+
+    monkeypatch.setattr(kokoro_v1.paths, "load_voice_tensor", voice)
+
+
+@pytest.fixture(params=["cpu", "cuda"])
+def pipeline(monkeypatch, request):
     backend = KokoroV1()
-    backend._device = "cpu"
     backend._model = object()
-    backend._get_pipeline = lambda lang_code: fake
+    if request.param == "cuda":
+        fake = FakeGroupPipeline()
+        use_groups(backend, fake, monkeypatch)
+    else:
+        fake = FakePipeline()
+        backend._device = "cpu"
+        backend._get_pipeline = lambda lang_code: fake
     manager = ModelManager()
     manager._backend = backend
 
@@ -191,13 +265,18 @@ async def test_short_text_does_not_wait_for_the_end_of_a_long_one(pipeline):
 
 async def test_finished_sentence_does_not_queue_again(pipeline):
     """Its audio leaves before the next sentence in the queue is spoken."""
+    turns = threading.Semaphore(0)
+    pipeline.gate = SimpleNamespace(
+        wait=lambda timeout: turns.acquire(timeout=timeout),
+        set=lambda: turns.release(100),
+    )
     first = speech("First one.")
+    await until(lambda: pipeline.spoken)
     second = speech("Second one.")
-    await until(lambda: len(pipeline.spoken) == 1)
-    pipeline.gate.clear()  # the second one will stay in the model
-    await until(lambda: len(pipeline.spoken) == 2)
+    turns.release()  # and the second one stays in the model
 
     assert (await first.done(2)).status == 200
+    assert not second.task.done()
     pipeline.gate.set()
     await second.done()
 
@@ -207,7 +286,7 @@ async def test_audio_made_before_a_failure_is_delivered():
         yield "audio"
         raise RuntimeError("CUDA out of memory")
 
-    backend = SimpleNamespace(_inference_lock=threading.Lock())
+    backend = SimpleNamespace(_inference_lock=threading.Lock(), _device="cpu")
     delivered = []
     with pytest.raises(RuntimeError, match="out of memory"):
         async for result in engine._iterate_off_loop(backend, results()):
@@ -215,6 +294,11 @@ async def test_audio_made_before_a_failure_is_delivered():
     assert delivered == ["audio"]
 
 
+on_a_cpu = pytest.mark.parametrize("pipeline", ["cpu"], indirect=True)
+on_a_gpu = pytest.mark.parametrize("pipeline", ["cuda"], indirect=True)
+
+
+@on_a_cpu
 async def test_one_sentence_at_a_time_in_order_of_arrival(pipeline):
     pipeline.gate.clear()
     calls = []
@@ -272,6 +356,200 @@ async def test_model_stays_held_until_an_abandoned_sentence_ends(pipeline, monke
     pipeline.gate.set()
     await cancel_all([call])
     assert pipeline.manager._active_requests == 0
+
+
+# --- groups, on a GPU ------------------------------------------------------
+
+
+def waiting(*sizes, speed=1.0):
+    """A queue with sentences of these sizes, which nobody takes yet."""
+    queue = engine._GroupQueue()
+    for size in sizes:
+        tokens = torch.zeros(size, dtype=torch.long)
+        sentence = batch.Sentence(tokens, None, speed)
+        queue._waiting.append(engine._Waiting(None, sentence))
+    return queue
+
+
+def taken(queue):
+    return [len(w.sentence.tokens) for w in queue._take()]
+
+
+def test_group_is_the_oldest_and_the_nearest_in_size():
+    queue = waiting(20, 90, 21, 80, 19, 22, 18, 23, 17, 24, 100)
+    assert taken(queue) == [20, 21, 19, 22, 18, 23, 17, 24]
+    assert taken(queue) == [90, 80, 100]
+    assert taken(queue) == []
+
+
+def test_group_stays_in_the_room_there_is(monkeypatch):
+    monkeypatch.setattr(engine, "ROOM", 300)
+    queue = waiting(100, 160, 90, 80, 10, 500, 20)
+    assert taken(queue) == [100, 90, 80]
+    assert taken(queue) == [160]  # 10 beside it would take as much as 160
+    assert taken(queue) == [10, 20]
+    assert taken(queue) == [500]  # too large for any group, spoken alone
+
+
+def test_slow_speech_takes_more_room(monkeypatch):
+    monkeypatch.setattr(engine, "ROOM", 300)
+    assert len(taken(waiting(100, 100, 100, speed=1.0))) == 3
+    assert len(taken(waiting(100, 100, 100, speed=0.5))) == 1
+    assert len(taken(waiting(100, 100, 100, 100, speed=2.0))) == 4
+
+
+@on_a_gpu
+async def test_sentences_that_wait_are_spoken_together(pipeline):
+    pipeline.gate.clear()
+    first = speech("First one.")
+    await until(lambda: pipeline.groups)
+    calls = []
+    for word in WORDS:
+        calls.append(speech(f"{word} apples."))
+        await asyncio.sleep(0.02)
+    pipeline.gate.set()
+
+    answers = await asyncio.gather(*(c.done() for c in [first, *calls]))
+
+    assert all(a.status == 200 and a.data for a in answers)
+    assert [len(g) for g in pipeline.groups] == [1, 8, 4]
+    # the one that waited the longest is never left for later
+    assert pipeline.groups[1][0] == "Red apples."
+    assert sorted(pipeline.spoken[1:]) == sorted(f"{w} apples." for w in WORDS)
+    assert not pipeline.overlapped
+
+
+@on_a_gpu
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_only_who_left_is_out_of_the_group(pipeline, cancel):
+    pipeline.gate.clear()
+    first = speech("First one.")
+    await until(lambda: pipeline.groups)
+    calls = [speech(f"{word} apples.") for word in WORDS[:5]]
+    await until(lambda: len(engine.group_queue._waiting) == 5)
+
+    for call in calls[1:3]:
+        call.task.cancel() if cancel else call.left.set()  # a websocket, a request
+    await until(lambda: calls[1].task.done() and calls[2].task.done())
+    pipeline.gate.set()
+
+    for call in [first, calls[0], *calls[3:]]:
+        assert (await call.done()).status == 200
+    assert sorted(pipeline.groups[1]) == ["Big apples.", "Red apples.", "Small apples."]
+
+
+@on_a_gpu
+@pytest.mark.parametrize("message", ["CUDA out of memory", "something else"])
+async def test_group_that_fails_is_spoken_one_by_one(pipeline, message):
+    def broken(texts):
+        if len(texts) > 1:
+            raise RuntimeError(message)
+
+    pipeline.broken = broken
+    pipeline.gate.clear()
+    calls = [speech("First one.")]
+    await until(lambda: pipeline.groups)
+    calls += [speech(f"Number {i}.") for i in range(5)]
+    await until(lambda: len(engine.group_queue._waiting) == 5)
+    pipeline.gate.set()
+
+    assert {(await c.done()).status for c in calls} == {200}
+    assert [len(g) for g in pipeline.groups] == [1, 5, 1, 1, 1, 1, 1]
+    assert (await speech("Next one.").done()).status == 200
+
+
+@on_a_gpu
+@pytest.mark.parametrize(
+    "message, tries", [("something else", 1), ("CUDA out of memory", 2)]
+)
+async def test_failure_of_a_sentence_is_only_its_own(pipeline, message, tries):
+    def broken(texts):
+        if "Bad one." in texts:
+            raise RuntimeError(message)
+
+    pipeline.broken = broken
+    pipeline.gate.clear()
+    calls = [speech("First one.")]
+    await until(lambda: pipeline.groups)
+    calls += [speech("Good one."), speech("Fine one.")]
+    bad = speech("Bad one.")
+    await until(lambda: len(engine.group_queue._waiting) == 3)
+    pipeline.gate.set()
+
+    assert {(await c.done()).status for c in calls} == {200}
+    await asyncio.wait({bad.task}, timeout=5)
+    assert bad.status == 500
+    assert pipeline.groups.count(["Bad one."]) == tries  # upstream tries again
+
+
+async def groups_of(backend, write_down):
+    return [r async for r in KokoroV1._iterate_off_loop(backend, write_down)]
+
+
+async def test_what_was_spoken_before_a_failure_is_delivered_in_order(monkeypatch):
+    fake = FakeGroupPipeline()
+    backend = SimpleNamespace()
+    use_groups(backend, fake, monkeypatch)
+
+    def broken(texts):
+        if "third" in texts:
+            raise RuntimeError("no third")
+
+    def several(text, **kwargs):
+        for part in text.split():
+            yield from FakeGroupPipeline.__call__(fake, part, **kwargs)
+
+    fake.broken = broken
+    chunk = engine._PhonemesFirst(lambda: several, fake)("one second third fourth")
+    delivered = []
+    with pytest.raises(RuntimeError, match="no third"):
+        async for result in KokoroV1._iterate_off_loop(backend, chunk):
+            delivered.append(result.graphemes)
+            assert len(result.audio)
+    assert delivered == ["one", "second"]
+
+
+async def test_words_with_times_get_them_from_the_durations(monkeypatch):
+    fake = FakeGroupPipeline()
+    backend = SimpleNamespace()
+    use_groups(backend, fake, monkeypatch)
+    word = SimpleNamespace(phonemes="ab", whitespace="", start_ts=None, end_ts=None)
+
+    def one_word(text, **kwargs):
+        for result in FakeGroupPipeline.__call__(fake, text, **kwargs):
+            result.tokens = [word]
+            yield result
+
+    chunk = engine._PhonemesFirst(lambda: one_word, fake)("ab")
+    (result,) = await groups_of(backend, chunk)
+    assert word.end_ts > word.start_ts >= 0
+
+
+async def test_too_many_phonemes_are_refused_before_the_queue(monkeypatch):
+    fake = FakeGroupPipeline()
+    backend = SimpleNamespace()
+    use_groups(backend, fake, monkeypatch)
+    pipeline = backend._get_pipeline("a")
+
+    assert await groups_of(backend, pipeline("a" * 510))
+    with pytest.raises(ValueError, match="511"):
+        await groups_of(backend, pipeline("a" * 511))
+
+
+def test_word_times_ask_for_phonemes_in_turn():
+    """With a number, more words are heard than written, and it asks again."""
+    busy = []
+
+    def g2p(word):
+        busy.append(engine.phoneme_lock.locked())
+        return "a b" if word == "21" else "c", None
+
+    times = kokoro_v1._espeak_word_timestamps(
+        "21 casas", "a b c", torch.ones(7), g2p=g2p
+    )
+    assert [t.word for t in times] == ["21", "casas"]
+    assert busy == [True, True]
+    assert not engine.phoneme_lock.locked()
 
 
 # --- encoding --------------------------------------------------------------
@@ -517,6 +795,7 @@ async def test_phoneme_audio_takes_turns_with_speech(pipeline):
 
 async def test_loading_a_language_leaves_the_event_loop_free(monkeypatch):
     backend = KokoroV1()
+    backend._device = "cpu"
     backend._model = object()
 
     def slow_load(lang_code, **_):
@@ -538,12 +817,12 @@ async def test_loading_a_language_leaves_the_event_loop_free(monkeypatch):
 async def test_phoneme_audio_uses_the_configured_language(
     pipeline, monkeypatch, default, expected
 ):
-    asked = []
+    asked, get_pipeline = [], pipeline.manager._backend._get_pipeline
     monkeypatch.setattr(settings, "default_voice_code", default)
     monkeypatch.setattr(
         pipeline.manager._backend,
         "_get_pipeline",
-        lambda lang_code: asked.append(lang_code) or pipeline,
+        lambda lang_code: asked.append(lang_code) or get_pipeline(lang_code),
     )
     body = {"phonemes": "həlˈoʊ", "voice": "bf_emma"}
 
@@ -695,6 +974,7 @@ def test_limit_comes_from_the_environment(monkeypatch, value, expected):
         (TTSService, "generate_from_phonemes"),
         (KokoroV1, "_iterate_off_loop"),
         (KokoroV1, "_get_pipeline"),
+        (kokoro_v1, "_espeak_word_timestamps"),
         (AudioService, "convert_audio"),
         (development, "KPipeline"),
     ],
