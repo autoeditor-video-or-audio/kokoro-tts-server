@@ -26,7 +26,9 @@
       starts, so that no request stops the others: one queue for the
       model, encoding and phonemes outside the event loop, one pipeline
       per language for `POST /dev/phonemize`, and voices replaced on disk
-      loaded again.
+      loaded again. On a GPU it also turns off the memory check that
+      upstream makes before each sentence, which would stop the server
+      until the group ends: the queue frees the memory when it is short.
     - `batch.py` — speaks several sentences in one pass of the model, on a
       GPU. It computes by itself what the installed `kokoro` package only
       does for one sentence, and replaces nothing in it.
