@@ -10,6 +10,8 @@ CASES = [
     ("Check out https://example.com", "Check out https example dot com"),
     ("Visit http://site.com", "Visit http site dot com"),
     ("Go to https://test.org/path", "Go to https test dot org slash path"),
+    ("Visit HTTPS://example.com", "Visit https example dot com"),
+    ("Go to Https://test.org/path", "Go to https test dot org slash path"),
     # url www (pr #10, #12)
     ("Go to www.example.com", "Go to www example dot com"),
     ("Visit www.test.org/docs", "Visit www test dot org slash docs"),
@@ -73,6 +75,23 @@ CASES = [
     ("$1 trillion", "one trillion dollars"),
     ("Costs $1,000,000", "Costs one million dollars"),
     ("-$5", "minus five dollars"),
+    # minus sign after the currency symbol
+    ("$-5", "minus five dollars"),
+    ("Balance: $-1.50", "Balance: minus one dollar and fifty cents"),
+    ("€-0.0012", "minus zero point zero zero one two euros"),
+    # a minus on both sides is not read as one negative amount
+    ("-$-5", "- dollar minus five"),
+    # cents with a negative or one-unit whole part
+    ("-$1.50", "minus one dollar and fifty cents"),
+    ("-£3.75 owed", "minus three pounds and seventy-five pence owed"),
+    ("-$0.25", "minus zero dollars and twenty-five cents"),
+    ("$1.05 each", "one dollar and five cents each"),
+    ("€1.20", "one euro and twenty cents"),
+    # more than two decimals is a rate, not cents
+    ("Gas is $3.499 a gallon", "Gas is three point four nine nine dollars a gallon"),
+    ("$0.0012 per token", "zero point zero zero one two dollars per token"),
+    ("-$1.005", "minus one point zero zero five dollars"),
+    ("£2.000", "two pounds"),
     # issue #224
     (
         "still slated to lose $400 million.",
@@ -205,6 +224,9 @@ CASES = [
     ("He said “hi” and ‘bye’", "He said \"hi\" and 'bye'"),
     ("Tab\there and   spaces", "Tab here and spaces"),
     ("Line one\n\nLine two", "Line one Line two"),
+    # issue #561
+    ("a hull is…um…unsettling", "a hull is… um… unsettling"),
+    ("the answer is…wait for it…yes!", "the answer is… wait for it… yes!"),
     # issue #249
     ("What key--the key", "What key — the key"),
     ("The Marbles. --- In", "The Marbles. — In"),
@@ -272,6 +294,9 @@ OPTION_CASES = [
     ("Tuned to 1 Hz", "Tuned to one hertz", UNITS),
     ("Wait 5 min", "Wait five minutes", UNITS),
     ("Wait 1 min", "Wait one minute", UNITS),
+    # issue #558: a comma that is not grouping thousands is a decimal separator
+    ("Woke up after 1,5s", "Woke up after one point five seconds", UNITS),
+    ("Woke up after 0,0s", "Woke up after zero seconds", UNITS),
     # pr #526
     ("It is 72 F outside", "It is seventy-two degrees fahrenheit outside", UNITS),
     ("It is 72 °F outside", "It is seventy-two degrees fahrenheit outside", UNITS),

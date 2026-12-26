@@ -21,7 +21,7 @@ Keep this managed block so 'openspec update' can refresh the instructions.
 Guidance for coding agents working on Kokoro-FastAPI. 
 Agent-assisted contributions are welcome, with caveats:
     - All judgement and accountability falls to the named human contributor as the reviewer. 
-    - If the user doesn't demonstrate understanding a change, it's not ready to merge. 
+    - If the user doesn't demonstrate understanding of a change, it's not ready to merge. 
     - Code style here must still match house style. 
     - To the above, explicitly: 
         - wanton em-dash usage is not permitted.
@@ -46,7 +46,7 @@ Task guides for agents live in `.claude/skills/`, listed in [CONTRIBUTING.md](CO
 ## Commands
 
 - Python tests: `uv run pytest` (runs `api/tests/`; integration tests are excluded by default, opt in with `-m integration`).
-- Format and lint: `ruff format .` then `ruff check . --fix`.
+- Format and lint: `uv run --only-group lint ruff format .` then `uv run --only-group lint ruff check . --fix`.
 - Web unit tests: `npm run test:web`. E2e: `npm run test:e2e`. New unit test files must be imported from `web/tests/unit/index.test.mjs`; it is a manual registry.
 - Container smoke test: `npm run cpu:up` (or `gpu:up`, `rocm:up`).
 
@@ -65,4 +65,4 @@ Task guides for agents live in `.claude/skills/`, listed in [CONTRIBUTING.md](CO
 - Local (non-Docker) runs need espeak-ng installed and on PATH; the Docker images handle this separately.
 - Japanese support (`misaki[ja]`) requires the full UniDic dictionary (~526MB), not `unidic-lite`. The Docker images download it at build time, the CI pytest job does not install it.
 - Workflow actions are pinned to commit SHAs with a `# vX.Y.Z` comment. Dependabot bumps them monthly; don't hand-edit refs back to tags.
-- The release/publish workflow triggers itself on push to the `release` branch. It should never never be triggered manually. Tag @remsky to do so. 
+- The release/publish workflow triggers itself on push to the `release` branch. It must never be triggered manually. Tag @remsky to do so. 
