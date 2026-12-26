@@ -176,3 +176,136 @@ in `.env.example` to the container, with upstream's defaults.
 - **WHEN** the env file has none of these settings
 - **THEN** the server MUST start and use upstream's default values
 
+### Requirement: No Client Stops The Others
+The server SHALL run the model for one sentence at a time, in order of
+arrival, and SHALL NOT let a client that reads slowly keep the others
+waiting.
+
+#### Scenario: Clients that stop reading
+- **WHEN** more clients than the old limit of four ask for a long audio and
+  stop reading it
+- **THEN** an ordinary speech request from another client MUST still be
+  answered
+
+#### Scenario: Long text and short text together
+- **WHEN** a short request arrives while a long text is being spoken
+- **THEN** the short one MUST wait at most for the sentences already in the
+  queue, not for the end of the long text
+
+#### Scenario: Client that leaves the queue
+- **WHEN** a client leaves before its next sentence starts
+- **THEN** that sentence MUST NOT be generated, with `stream` true or false
+
+### Requirement: Event Loop Stays Free
+Audio encoding, `POST /dev/phonemize` and `POST /dev/generate_from_phonemes`
+SHALL NOT keep the server from answering other requests.
+
+#### Scenario: Health check during the work
+- **WHEN** one of them is working and a client calls `GET /health`
+- **THEN** the server MUST answer without waiting for it to finish
+
+#### Scenario: Client that leaves during an encoding
+- **WHEN** the client leaves while its audio is being encoded
+- **THEN** the encoder MUST be closed, and only after that encoding ends,
+  in every format, with `stream` true or false, with or without a download
+  link
+
+### Requirement: Answer Starts With The First Audio
+The speech routes SHALL send the status line only when there is audio to
+send, or when the request fails.
+
+#### Scenario: Failure before any audio
+- **WHEN** the generation fails before the first audio
+- **THEN** the server MUST answer `500`, not a `200` that is cut short
+
+### Requirement: Phoneme Routes Do Not Accumulate Memory
+`POST /dev/phonemize` SHALL load each language at most once and SHALL keep
+the inputs, outputs, errors and key check of the upstream route.
+
+#### Scenario: Repeated calls
+- **WHEN** many calls use the same language, the first ones at the same time
+- **THEN** the server MUST create one pipeline for that language
+- **AND** the phonemes MUST be the same as with one call at a time
+
+#### Scenario: Key required
+- **WHEN** `API_KEYS` is set and the call has no valid key
+- **THEN** the server MUST answer `401`
+
+### Requirement: Limit Of Speech Requests
+The server SHALL accept at most `MAX_ACTIVE_SPEECH_REQUESTS` speech requests
+at once over HTTP. A request counts while it waits for the server or uses
+it, not while it is being uploaded or its audio is being sent. A request
+without a valid key does not count.
+
+#### Scenario: Server full
+- **WHEN** a speech request arrives and the limit is reached
+- **THEN** the server MUST answer `503` with a `Retry-After` header, before
+  any work starts
+- **AND** `GET /health` and the voice list MUST still be answered
+
+#### Scenario: Place given back
+- **WHEN** an accepted request ends, fails or loses its client
+- **THEN** the server MUST accept a new one in its place
+
+#### Scenario: Clients that stop reading
+- **WHEN** as many clients as the limit stop reading their audio
+- **THEN** the server MUST still accept a new request
+
+#### Scenario: Limit turned off
+- **WHEN** `MAX_ACTIVE_SPEECH_REQUESTS` is `0`
+- **THEN** the server MUST accept every request
+
+### Requirement: Several Instances Behind One Address
+The repository SHALL provide a compose file that runs any number of
+instances, on GPU or on CPU, behind the port used by a single one.
+
+#### Scenario: More instances
+- **WHEN** the operator raises the number of instances
+- **THEN** the new ones MUST receive requests, with no restart of the
+  balancer
+
+#### Scenario: Different load
+- **WHEN** one instance has more requests under way than another
+- **THEN** a new request MUST go to the other one
+
+#### Scenario: Instance removed in order
+- **WHEN** an instance is stopped under load
+- **THEN** no request MUST fail, provided that its answers end within the
+  60 seconds given to it
+
+#### Scenario: Instance lost
+- **WHEN** an instance dies under load
+- **THEN** requests of up to 64 KB whose answer had not started MUST be
+  answered by another one
+
+#### Scenario: All instances full
+- **WHEN** every instance is at its limit
+- **THEN** the balancer MUST answer `503` with `Retry-After` after a short
+  wait
+
+### Requirement: Instances Share Voices And Downloads
+Instances that share the voices folder and the temporary folder SHALL give
+the same answers.
+
+#### Scenario: Voice saved through one instance
+- **WHEN** a voice is saved, or replaced under the same name
+- **THEN** every instance MUST speak the new one on its next use
+
+#### Scenario: Voice being saved
+- **WHEN** a voice is being written
+- **THEN** no instance MUST see it half written
+
+#### Scenario: Download link
+- **WHEN** a client follows a download link
+- **THEN** any instance MUST be able to answer it
+
+### Requirement: Registry Keeps Three Versions
+The pipeline SHALL keep the current version and the two before it, GPU and
+CPU, and delete older ones.
+
+#### Scenario: New release
+- **WHEN** a release is published
+- **THEN** every package entry of the three newest versions MUST stay, however
+  many entries an image takes
+- **AND** every entry of older versions MUST be deleted
+
