@@ -5,21 +5,21 @@ TBD - created by archiving change add-kokoro-tts-server. Update Purpose after ar
 ## Requirements
 ### Requirement: Inference Surface Inherited Verbatim
 The fork SHALL serve every OpenAI-compatible route the upstream
-`remsky/Kokoro-FastAPI` server exposes at release `v0.9.0`, with no
+`remsky/Kokoro-FastAPI` server exposes at release `v0.11.0`, with no
 signature change.
 
 #### Scenario: Upstream base release
 - **WHEN** an operator inspects the fork's git history
-- **THEN** upstream tag `v0.9.0` MUST be an ancestor of the fork's
+- **THEN** upstream tag `v0.11.0` MUST be an ancestor of the fork's
   default branch
-- **AND** `NOTICE-fork.md` MUST name `v0.9.0` as the upstream base
+- **AND** `NOTICE-fork.md` MUST name `v0.11.0` as the upstream base
 
 #### Scenario: Speech synthesis route
 - **WHEN** the client posts `POST /v1/audio/speech` with body
   `{model, input, voice, response_format?, speed?}` (including
   blend expressions in the `voice` field)
 - **THEN** the server MUST behave identically to the upstream
-  `remsky/Kokoro-FastAPI` `v0.9.0` release of that route, including
+  `remsky/Kokoro-FastAPI` `v0.11.0` release of that route, including
   its input-length, pause and `volume_multiplier` limits
 
 #### Scenario: Voice list route
@@ -50,6 +50,17 @@ signature change.
 - **AND** return `{"name": "<name>", "path": "<absolute>", "base_voices": [...]}`
 - **AND** reject `weight_sum == 0` with HTTP 400 and unknown base
   voices with HTTP 400
+
+#### Scenario: Websocket speech routes
+- **WHEN** a client connects to an upstream websocket speech route such
+  as `/v1/realtime`
+- **THEN** the server MUST behave identically to upstream `v0.11.0`
+
+#### Scenario: Input with nothing to speak
+- **WHEN** the client posts `POST /v1/audio/speech` with input that has
+  no speakable content
+- **THEN** the server MUST return the upstream default of a short
+  silence, controlled by `UNSPOKEN_INPUT_PAUSE_S`
 
 ### Requirement: Allow-Local-Voice-Saving Default Enabled
 The fork SHALL flip the default of `Settings.allow_local_voice_saving`
@@ -118,4 +129,50 @@ The fork SHALL publish a single `:gpu` image flavour per release tag.
 - **WHEN** the `cleanup_ghcr` job runs after a release
 - **THEN** it MUST preserve the `latest-gpu` tag while keeping at
   least the 10 most recent versioned tags
+
+### Requirement: API Key Check Covers Fork Routes
+The fork SHALL apply the upstream `API_KEYS` check to every fork-only
+route under `/v1/voices/`, with the same accepted headers and the same
+error body as the upstream routes.
+
+#### Scenario: Key required when configured
+- **WHEN** `API_KEYS` holds at least one key and a client calls
+  `save-combined`, `sync-from-minio` or `reload` without a valid key
+- **THEN** the server MUST answer HTTP 401 to a well-formed request
+- **AND** MUST NOT run the operation, whatever the request body
+
+#### Scenario: Valid key accepted
+- **WHEN** `API_KEYS` holds a key and the client sends it as
+  `Authorization: Bearer`, `xi-api-key` or `X-API-Key`
+- **THEN** the route MUST behave as it does without the check
+
+#### Scenario: Open by default
+- **WHEN** `API_KEYS` is not set
+- **THEN** the fork routes MUST NOT require a key
+
+### Requirement: MinIO Sync Does Not Block The Server
+`POST /v1/voices/sync-from-minio` SHALL leave the server able to answer
+other requests while voicepacks are being downloaded, and SHALL run at
+most one sync at a time.
+
+#### Scenario: Other requests during a slow sync
+- **WHEN** a sync is waiting for MinIO and a client calls `GET /health`
+- **THEN** the server MUST answer without waiting for the sync to finish
+
+#### Scenario: Two syncs at once
+- **WHEN** a second sync is requested while one is running
+- **THEN** the second MUST start only after the first one ends
+
+### Requirement: Upstream Settings Reach The Container
+Both fork prod compose files SHALL pass the upstream settings documented
+in `.env.example` to the container, with upstream's defaults.
+
+#### Scenario: Setting written in the env file
+- **WHEN** the operator writes `API_KEYS` in `.env` and starts the service
+  with the fork compose file
+- **THEN** the server MUST enforce that key
+
+#### Scenario: Setting left out
+- **WHEN** the env file has none of these settings
+- **THEN** the server MUST start and use upstream's default values
 
