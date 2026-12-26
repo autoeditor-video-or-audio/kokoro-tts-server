@@ -3,7 +3,7 @@
 ## Why
 
 The fork is based on upstream `v0.9.0`. Upstream has since released
-`v0.9.1`, `v0.9.2`, `v0.10.0` and `v0.11.0` (122 commits). The fork is
+`v0.9.1`, `v0.9.2`, `v0.10.0` and `v0.11.0` (107 commits). The fork is
 missing Brazilian Portuguese text normalization, concurrency and
 out-of-memory fixes, correct WAV headers, dependency security bumps,
 websocket routes and optional API keys. Tracked in issue #3.
