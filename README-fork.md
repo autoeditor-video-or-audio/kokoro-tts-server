@@ -29,6 +29,34 @@ Everything else is upstream: `/v1/audio/speech`, `/v1/audio/voices`,
 `/v1/audio/voices/combine`, `/v1/models`, etc. Upstream `api/src/` is
 never patched — the additions live in `server_addons/` and `ENV`.
 
+## Many requests at once
+
+The fork changes how requests share the server. Voices, audio and the
+routes are the same as upstream.
+
+- One queue for the model, sentence by sentence, in order of arrival. A
+  long text does not shut the others out, and a client that reads slowly
+  holds nobody back.
+- Encoding and `/dev/phonemize` do not stop other requests, `/health`
+  included.
+- When a client leaves, its waiting sentences are not generated.
+- Above `MAX_ACTIVE_SPEECH_REQUESTS` (default 48, `0` for no limit) the
+  answer is `503` with `Retry-After`. Callers should wait that long, or use
+  another server. The websocket routes are not counted.
+- A failure before the first audio is a `500`. Upstream answers `200` and
+  cuts the connection.
+
+Measured on an RTX 4080 against `v0.7.0`:
+
+| Situation | `v0.7.0` | Now |
+|---|---|---|
+| 8 short requests at once | 10.5 per second, median 0.76 s | 11.7 per second, median 0.65 s |
+| 32 short requests at once | 10.3 per second, median 3.1 s | 12.7 per second, median 2.4 s |
+| Speech while 3 clients use the phoneme routes, median | 2.2 s | 0.25 s |
+| `/health` in the same run, median | 323 ms | 2 ms |
+| Memory growth in the same run | 2.4 MB per request | none |
+| Short request while others stopped reading | no answer in 20 s, with 4 of them | 0.6 s, with 8 of them |
+
 ## Image flavours
 
 GHCR `ghcr.io/autoeditor-video-or-audio/kokoro-tts-server` publishes two

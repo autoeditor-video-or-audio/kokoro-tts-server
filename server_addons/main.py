@@ -2,8 +2,10 @@
 
 The Docker CMD points uvicorn at `server_addons.main:app` instead of the
 upstream `api.src.main:app`. Everything upstream still serves; we just
-include an extra router and (optionally) run a MinIO sync on startup,
-chained after the upstream lifespan.
+include an extra router, replace the functions that made one request hold
+the others (`engine.py`), limit the speech requests accepted at once
+(`limits.py`) and (optionally) run a MinIO sync on startup, chained after
+the upstream lifespan.
 """
 
 from __future__ import annotations
@@ -14,11 +16,14 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import Depends
+from starlette.middleware import Middleware
 
 # Importing the upstream module also runs its top-level `app = FastAPI(...)`
 # constructor and registers all of its routers + middleware + lifespan.
 from api.src.core.auth import require_api_key
 from api.src.main import app
+from server_addons import engine
+from server_addons.limits import SpeechRequestLimit
 from server_addons.router import router as addons_router
 from server_addons.sync import sync_voicepacks
 
@@ -26,6 +31,22 @@ logger = logging.getLogger(__name__)
 
 # Upstream attaches the API_KEYS check per router, not app-wide.
 app.include_router(addons_router, dependencies=[Depends(require_api_key)])
+
+engine.install()
+app.include_router(engine.router, dependencies=[Depends(require_api_key)])
+# The first route that matches answers, so this one goes before upstream's.
+app.router.routes.insert(0, app.router.routes.pop())
+
+
+def speech_request_limit() -> int:
+    limit = int(os.environ.get("MAX_ACTIVE_SPEECH_REQUESTS") or 48)
+    if limit < 0:
+        raise ValueError("MAX_ACTIVE_SPEECH_REQUESTS must be 0 or more")
+    return limit
+
+
+# Appended, not `add_middleware`: it stays inside CORS, so browsers can read the 503.
+app.user_middleware.append(Middleware(SpeechRequestLimit, limit=speech_request_limit()))
 
 
 async def _sync_on_start() -> None:
