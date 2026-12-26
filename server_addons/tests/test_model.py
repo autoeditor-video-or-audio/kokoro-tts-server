@@ -177,3 +177,10 @@ def test_start_names_the_layer_when_its_source_is_missing(monkeypatch):
     monkeypatch.setattr(inspect, "getsource", missing)
     with pytest.raises(RuntimeError, match="AdaIN1d"):
         model.install()
+
+
+@pytest.mark.parametrize("name", ["AdaIN1d", "AdaINResBlock1"])
+def test_start_names_a_layer_that_is_gone(monkeypatch, name):
+    monkeypatch.delattr(istftnet, name)
+    with pytest.raises(RuntimeError, match=name):
+        model.install()

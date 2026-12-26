@@ -64,7 +64,7 @@ def install() -> None:
     for name, expected in _WRITTEN_FOR.items():
         try:
             source = inspect.getsource(getattr(istftnet, name))
-        except OSError:
+        except (AttributeError, OSError):
             source = ""
         if hashlib.sha256(source.encode()).hexdigest() != expected:
             raise RuntimeError(
