@@ -27,6 +27,9 @@
       model, encoding and phonemes outside the event loop, one pipeline
       per language for `POST /dev/phonemize`, and voices replaced on disk
       loaded again.
+    - `batch.py` — speaks several sentences in one pass of the model, on a
+      GPU. It computes by itself what the installed `kokoro` package only
+      does for one sentence, and replaces nothing in it.
     - `model.py` — replaces one layer of the installed `kokoro` package
       with the same maths in fewer steps, and builds the weights once per
       load.
@@ -65,8 +68,9 @@ still exists as an importable FastAPI instance and that
 `VoiceManager.load_voice(name)` still expects a bare voicepack name. The
 functions replaced by `server_addons/engine.py` must also be compared with
 the new release; the server refuses to start when one of them is gone. It
-also refuses when a `kokoro` update changes the layers that
-`server_addons/model.py` was written for: compare them, adapt the module and
-its tests, and only then update the hashes in it.
+also refuses when a `kokoro` update changes one of the parts that
+`server_addons/model.py` and `server_addons/batch.py` were written for:
+compare them, adapt both modules and their tests, and only then update the
+hashes in `model.py`.
 
 Apache 2.0 is preserved in `LICENSE`.

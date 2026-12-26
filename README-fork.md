@@ -34,9 +34,10 @@ never patched — the additions live in `server_addons/` and `ENV`.
 The fork changes how requests share the server. Voices, audio and the
 routes are the same as upstream.
 
-- One queue for the model, sentence by sentence, in order of arrival. A
-  long text does not shut the others out, and a client that reads slowly
-  holds nobody back.
+- One queue for the model, sentence by sentence. A long text does not shut
+  the others out, and a client that reads slowly holds nobody back. A CPU
+  speaks in order of arrival. A GPU speaks the ones that wait in groups, and
+  whoever waited the longest is always in the next one.
 - Encoding and `/dev/phonemize` do not stop other requests, `/health`
   included.
 - When a client leaves, its waiting sentences are not generated.
@@ -84,7 +85,34 @@ With the random noise of the model fixed, the audio matches the original at
 keep the same duration.
 
 The server does not start when an update of the `kokoro` package changes those
-layers. The error names the layer; `NOTICE-fork.md` says what to do.
+layers, or the ones that the groups below compute. The error names the layer;
+`NOTICE-fork.md` says what to do.
+
+## Sentences in groups, on a GPU
+
+When sentences are waiting for the GPU, the model speaks up to 8 of similar
+length in one pass. Nobody is held back to form a group: a sentence that finds
+the model free is spoken at once, as before. There is nothing to configure, and
+a CPU still speaks one at a time, because groups gained nothing there.
+
+Two instances of each version on an RTX 4080, with short and medium sentences in
+Portuguese and English. Each number is the median of three runs of 10 seconds
+that alternate the two versions:
+
+| Situation | `v0.8.0` | Now |
+|---|---|---|
+| 16 requests at once | 19.9 per second | 33.7 per second |
+| 24 requests arriving per second, first audio | 422 ms | 225 ms |
+| 16 requests arriving per second, first audio | 111 ms | 112 ms |
+| One request alone, first audio | 68 ms | 67 ms |
+
+In a group, each sentence has the same duration and the same word times as
+alone, in all 72 voices and at speeds 0.5, 1, 2 and 4. The random noise of the
+model makes two runs of the same sentence differ by 0.39 dB; a run in a group
+and one alone differ by 0.42 dB.
+
+A group that does not fit in the memory of the card is spoken one by one, and
+every request is answered. The groups were not tested on an AMD card.
 
 ## Image flavours
 
@@ -179,8 +207,8 @@ One request alone takes the same as without the balancer: about 90 ms on the
 GPU. On the CPU it takes 0.9 s with 8 threads, 0.9 s with 4 and 1.6 s with 2.
 Two instances are a good start for one GPU.
 
-On a GPU, each instance uses about 1.5 GB of memory and 1.2 GB of video
-memory, and three already compete for the same card. On a CPU, choose the
+On a GPU, each instance uses about 2.1 GB of memory and up to 2.2 GB of video
+memory under load, and three already compete for the same card. On a CPU, choose the
 threads per instance with `KOKORO_CPU_THREADS`; instances times threads should
 not pass the number of cores. More instances with fewer threads speak more in
 total, and each sentence takes longer.
