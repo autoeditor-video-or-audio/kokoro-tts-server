@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Fork layer over upstream docker/cpu/Dockerfile.optimized (v0.9.0).
+# Fork layer over upstream docker/cpu/Dockerfile.optimized (v0.11.0).
 # Kept line-for-line with upstream except for these deltas, so the next
 # upstream sync is a diff of that file:
 #   - minio SDK installed into the venv
@@ -37,7 +37,7 @@ FROM python:3.12-slim
 
 # Install runtime dependencies
 RUN apt-get update -y && \
-    apt-get install -y --no-install-recommends espeak-ng espeak-ng-data libsndfile1 curl && \
+    apt-get install -y --no-install-recommends espeak-ng espeak-ng-data libsndfile1 curl libjemalloc2 && \
     apt-get clean && rm -rf /var/lib/apt/lists/* && \
     mkdir -p /usr/share/espeak-ng-data && \
     ln -s /usr/lib/*/espeak-ng-data/* /usr/share/espeak-ng-data/ && \
@@ -106,6 +106,8 @@ ENV PYTHONUNBUFFERED=1 \
     PHONEMIZER_ESPEAK_DATA=/usr/share/espeak-ng-data \
     ESPEAK_DATA_PATH=/usr/share/espeak-ng-data \
     DEVICE="cpu" \
+    LD_PRELOAD=libjemalloc.so.2 \
+    MALLOC_CONF=oversize_threshold:0,background_thread:true,dirty_decay_ms:30000,muzzy_decay_ms:30000 \
     ALLOW_LOCAL_VOICE_SAVING=true \
     MINIO_BUCKET=tts-training \
     MINIO_VOICEPACK_PREFIX=voicepacks/ \

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Fork layer over upstream docker/gpu/Dockerfile.optimized (v0.9.0).
+# Fork layer over upstream docker/gpu/Dockerfile.optimized (v0.11.0).
 # Kept line-for-line with upstream except for these deltas, so the next
 # upstream sync is a diff of that file:
 #   - minio SDK installed into the venv
