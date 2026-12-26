@@ -22,8 +22,8 @@
 ## 4. Validation
 
 - [x] 4.1 Upstream and `server_addons` tests pass
-- [ ] 4.2 Both images build, answer `/health` and list the baked voices
-- [ ] 4.3 Fork routes and the startup sync keep their contract on the image
-- [ ] 4.4 A key set only in `.env` is enforced through the fork compose
-- [ ] 4.5 Improvements checked on the image and compared with `v0.9.0`
-- [ ] 4.6 `openspec validate update-upstream-kokoro-fastapi-v0-11-0 --strict`
+- [x] 4.2 Both images build, answer `/health` and list the baked voices
+- [x] 4.3 Fork routes and the startup sync keep their contract on the image
+- [x] 4.4 A key set only in `.env` is enforced through the fork compose
+- [x] 4.5 Improvements checked on the image and compared with `v0.9.0`
+- [x] 4.6 `openspec validate update-upstream-kokoro-fastapi-v0-11-0 --strict`
