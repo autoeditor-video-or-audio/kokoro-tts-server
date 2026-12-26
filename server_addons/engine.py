@@ -169,6 +169,11 @@ SIMILAR = 3  # the longest takes at most this many times as long as the shortest
 phoneme_lock = threading.Lock()
 
 
+# PyTorch keeps one for each size of audio, up to 4096, which take 0.28 GB. A new
+# one takes less than a millisecond.
+FFT_PLANS = 100
+
+
 class _Waiting:
     """A sentence in the queue. Its future can be cancelled until it is taken."""
 
@@ -436,6 +441,8 @@ def install() -> None:
 
     async def load_and_prepare(self, path):
         await load_model(self, path)
+        if self._device == "cuda":
+            torch.backends.cuda.cufft_plan_cache.max_size = FFT_PLANS
         model.prepare(self._model)
 
     def check_memory_unless_grouped(self):

@@ -18,6 +18,7 @@ first audio fell to less than half. Tracked in issue #18.
   sentence at a time, so an error reaches only the sentence that caused it.
 - The start check covers every part of the `kokoro` package that the fork now
   computes by itself.
+- On a GPU, limits for what PyTorch keeps in memory for each size of audio.
 - The CPU keeps the current path.
 
 Not in this change: groups on the CPU, groups larger than 8, `torch.compile`, a
@@ -28,6 +29,6 @@ process of its own for the model, the number of instances, a release.
 - Affected specs: `kokoro-tts-server`
 - Affected code: `server_addons/batch.py` (new), `server_addons/engine.py`,
   `server_addons/model.py`, `server_addons/tests/`, `README-fork.md`,
-  `NOTICE-fork.md`
+  `NOTICE-fork.md`, `Dockerfile.gpu`
 - Memory: an instance used 2.0 to 2.3 GB in the prototype, against 1.6 to 1.9 GB,
   and about 1.7 GB of video memory against 1.2 GB.

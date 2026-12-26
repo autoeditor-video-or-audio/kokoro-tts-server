@@ -19,7 +19,7 @@ from api.src.routers import development, openai_compatible
 from api.src.services.audio import AudioFilterStream, AudioService
 from api.src.services.streaming_audio_writer import StreamingAudioWriter
 from api.src.services.tts_service import TTSService
-from server_addons import batch, engine, main
+from server_addons import batch, engine, main, model
 from server_addons.limits import SpeechRequestLimit
 
 SPEECH = "/v1/audio/speech"
@@ -676,6 +676,28 @@ def test_word_times_wait_for_one_text_at_most():
     assert len(times) == 20
     first = order.index("word")
     assert order[first : first + 20] == ["word"] * 20
+
+
+@pytest.mark.parametrize("device, kept", [("cuda", engine.FFT_PLANS), ("cpu", 4096)])
+async def test_loading_limits_the_plans_that_are_kept(monkeypatch, device, kept):
+    plans = SimpleNamespace(max_size=4096)
+    monkeypatch.setattr(torch.backends.cuda, "cufft_plan_cache", plans)
+    monkeypatch.setattr(model, "prepare", lambda loaded: None)
+
+    async def found(path):
+        return path
+
+    monkeypatch.setattr(kokoro_v1.paths, "get_model_path", found)
+    monkeypatch.setattr(kokoro_v1.aiofiles.os.path, "exists", found)
+    loaded = SimpleNamespace(cuda=lambda: loaded, cpu=lambda: loaded)
+    loaded.eval = lambda: loaded
+    monkeypatch.setattr(kokoro_v1, "KModel", lambda **_: loaded)
+    backend = KokoroV1()
+    backend._device = device
+
+    await backend.load_model("somewhere/model.pth")
+
+    assert plans.max_size == kept
 
 
 def test_memory_in_use_by_a_group_does_not_stop_the_event_loop(monkeypatch):
