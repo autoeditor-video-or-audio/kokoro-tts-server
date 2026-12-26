@@ -36,7 +36,11 @@
 
 ## 5. Verification (after CI green)
 
-- [ ] 5.1 Pull `:latest-cpu` on a non-NVIDIA host, `docker compose up -d`,
-      `/health` 200
-- [ ] 5.2 `POST /v1/voices/save-combined` returns 200 + persists voicepack
-- [ ] 5.3 Synth a short PT-BR line with the saved voice; audio plays
+- [x] 5.1 Pull `:latest-cpu` on a non-NVIDIA host, `docker compose up -d`,
+      `/health` 200. Done with v0.8.0 on a host that has an NVIDIA card, in
+      a container with no access to it (runtime `runc`, no device,
+      `torch.cuda.is_available()` false)
+- [x] 5.2 `POST /v1/voices/save-combined` returns 200 + persists voicepack,
+      still listed and spoken after a restart
+- [x] 5.3 Synth a short PT-BR line with the saved voice; audio plays (WAV and
+      MP3 decoded, 4.6 s, not silent)
