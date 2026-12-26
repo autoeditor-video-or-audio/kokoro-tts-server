@@ -1,3 +1,25 @@
+# [0.9.0](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/compare/v0.8.0...v0.9.0) (2026-12-26)
+
+
+### Bug Fixes
+
+* answer, free and unload in every way a group can end ([0afc19e](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/commit/0afc19e9ab85a0c4803ff7fc1f5a19ab76fa4791))
+* keep fewer Fourier transform plans in memory ([6e40f5e](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/commit/6e40f5ea96be70370120f8dad90845228ab55a5f))
+* limit what PyTorch keeps in memory for each size of audio ([f1a560e](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/commit/f1a560ef6a20991c387b6348a50393e4072ca925))
+
+
+### Features
+
+* speak several sentences in one pass of the model ([42cae00](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/commit/42cae00dc98d8bd35c4f86bb4c33b741fe1d110e))
+* speak the sentences that wait for the GPU in groups ([0c9a55e](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/commit/0c9a55e90d4d1473d0097ddb3f7f07a37b28f78c))
+
+
+### Performance Improvements
+
+* do less work in the model per sentence ([10e4063](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/commit/10e4063003c8f11dbdbe60ca05c9749a69985b3c))
+* keep full precision in the leaner layer ([87d1196](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/commit/87d119653e4c115248b2a05fee14736b0d6319be))
+* name a layer that is gone from the package ([5807326](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/commit/5807326116934b79ffe7f56da8e0a90f4ca3ead2))
+
 # [0.8.0](https://github.com/autoeditor-video-or-audio/kokoro-tts-server/compare/v0.7.0...v0.8.0) (2026-12-26)
 
 
