@@ -19,11 +19,12 @@ import contextvars
 import logging
 import os
 import threading
+import traceback
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import aclosing, nullcontext
 from functools import lru_cache, wraps
 from time import perf_counter
-from typing import Any, Callable, Coroutine, Optional
+from typing import Any, Callable, Coroutine, Iterable, Optional
 
 import anyio
 import torch
@@ -59,6 +60,7 @@ _REPLACED = (
     (KokoroV1, "_get_voice_tensor"),
     (KokoroV1, "forget_voice"),
     (KokoroV1, "load_model"),
+    (KokoroV1, "_check_memory"),
     (kokoro_v1, "_espeak_word_timestamps"),
     (AudioService, "convert_audio"),
     (development, "KPipeline"),
@@ -80,14 +82,19 @@ async def run_in(
     return await _result_of(work, left)
 
 
-async def _result_of(work: Future, left: Optional[asyncio.Event]) -> Any:
+async def _result_of(
+    work: Future, left: Optional[asyncio.Event], others: Iterable[Future] = ()
+) -> Any:
+    """`others` is more work of the same client, skipped with this one."""
     leaving = asyncio.create_task(left.wait()) if left else None
     if leaving:
         # does nothing once the work has started
-        leaving.add_done_callback(lambda _: work.cancel())
+        leaving.add_done_callback(lambda _: [w.cancel() for w in (work, *others)])
     try:
         return await asyncio.wrap_future(work)
     except asyncio.CancelledError:
+        for other in others:
+            other.cancel()
         if not work.cancel():
             await _wait_for_end(work)
         elif left and left.is_set():
@@ -155,6 +162,7 @@ async def _iterate_off_loop(self: KokoroV1, results):
 MOST_TOGETHER = 8
 # lean: from the prototype, in phonemes at speed 1 -> measured again before release
 ROOM = 1200
+SIMILAR = 3  # the longest takes at most this many times as long as the shortest
 phoneme_lock = threading.Lock()
 
 
@@ -165,8 +173,9 @@ class _Waiting:
         self.kokoro = kokoro
         self.sentence = sentence
         self.work = Future()
-        # slow speech gives more audio for the same phonemes
-        self.size = len(sentence.tokens) / sentence.speed
+        # Slow speech gives more audio for the same phonemes. Fast speech stops
+        # giving less at about twice the speed: a phoneme lasts one step at least.
+        self.size = len(sentence.tokens) / min(sentence.speed, 2)
 
 
 class _GroupQueue:
@@ -191,12 +200,16 @@ class _GroupQueue:
                 self._waiting = []
                 return []
             oldest, *others = waiting
-            group, largest = [oldest], oldest.size
+            group, largest, smallest = [oldest], oldest.size, oldest.size
             for other in sorted(others, key=lambda w: abs(w.size - oldest.size)):
-                size = max(largest, other.size)
-                if len(group) < MOST_TOGETHER and (len(group) + 1) * size <= ROOM:
+                long, short = max(largest, other.size), min(smallest, other.size)
+                if (
+                    len(group) < MOST_TOGETHER
+                    and (len(group) + 1) * long <= ROOM
+                    and long <= SIMILAR * short
+                ):
                     group.append(other)
-                    largest = size
+                    largest, smallest = long, short
             self._waiting = [w for w in others if w not in group]
         return [w for w in group if w.work.set_running_or_notify_cancel()]
 
@@ -208,23 +221,34 @@ class _GroupQueue:
                 spoken = batch.speak_together(group[0].kokoro, sentences)
             except Exception as error:
                 logger.warning(
-                    "%d sentences are spoken one by one, together they failed: %r",
+                    "%d sentences are spoken one by one, together they failed: %s",
                     len(group),
-                    error,
+                    repr(error),  # not the error, which whoever logs could keep
                 )
             else:
                 for waiting, result in zip(group, spoken):
                     waiting.work.set_result(result)
                 return
-            # after the error is gone, because it holds what it was computing
-            torch.cuda.empty_cache()
+            # after the error is gone, because it holds what was being computed
+            self._free_memory()
         for waiting in group:
             try:
                 result = batch.speak_one(waiting.kokoro, waiting.sentence)
             except Exception as error:
+                # this one stays, in the answer
+                traceback.clear_frames(error.__traceback__)
                 waiting.work.set_exception(error)
+                self._free_memory()
             else:
                 waiting.work.set_result(result)
+
+    @staticmethod
+    def _free_memory() -> None:
+        try:
+            torch.cuda.empty_cache()
+        except Exception as error:
+            # the sentences that wait must still be answered
+            logger.warning("the memory of the card was not freed: %r", error)
 
 
 group_queue = _GroupQueue()
@@ -288,17 +312,27 @@ async def _iterate_in_groups(write_down, left):
     if left and left.is_set():
         raise ClientLeft
     works = [group_queue.add(kokoro, sentence) for _, sentence in noted]
+    spoken = []
     try:
-        for (result, _), work in zip(noted, works):
-            audio, durations = await _result_of(work, left)
+        for i, (result, _) in enumerate(noted):
+            try:
+                audio, durations = await _result_of(works[i], left, works[i + 1 :])
+            except ClientLeft:
+                raise
+            except Exception as failure:
+                error = failure
+                break
             result.output = KModel.Output(audio=audio, pred_dur=durations)
             if result.tokens:
                 KPipeline.join_timestamps(result.tokens, durations)
-            yield result
+            spoken.append(result)
     finally:
-        for work in works:
-            if not work.cancel():
-                await _wait_for_end(work)
+        for work in [w for w in works if not w.cancel()]:
+            await _wait_for_end(work)
+    # Only now, with nothing left in the queue: whoever listens may stop here, and
+    # then the model is free to be unloaded
+    for result in spoken:
+        yield result
     if error:
         raise error
 
@@ -374,6 +408,7 @@ def install() -> None:
     load_model = KokoroV1.load_model
     get_pipeline = KokoroV1._get_pipeline
     get_voice_tensor = KokoroV1._get_voice_tensor
+    check_memory = KokoroV1._check_memory
     word_timestamps = kokoro_v1._espeak_word_timestamps
     voice_versions: dict[str, tuple[int, int]] = {}
 
@@ -400,14 +435,27 @@ def install() -> None:
         await load_model(self, path)
         model.prepare(self._model)
 
+    def check_memory_unless_grouped(self):
+        # A group uses more than the threshold, and upstream would make the event
+        # loop wait for it to end. The queue frees the memory when it is short.
+        return self._device != "cuda" and check_memory(self)
+
     @wraps(word_timestamps)
     def word_timestamps_in_turn(graphemes, phonemes, pred_dur, g2p=None):
-        # Called in the event loop. Only a text with numbers asks for phonemes.
-        def in_turn(word):
-            with phoneme_lock:
-                return g2p(word)
+        # Called in the event loop. Only a text with numbers asks for phonemes, and
+        # then it keeps the turn for all of its words.
+        turn = []
 
-        return word_timestamps(graphemes, phonemes, pred_dur, g2p=g2p and in_turn)
+        def in_turn(word):
+            if not turn:
+                turn.append(phoneme_lock.acquire())
+            return g2p(word)
+
+        try:
+            return word_timestamps(graphemes, phonemes, pred_dur, g2p=g2p and in_turn)
+        finally:
+            if turn:
+                phoneme_lock.release()
 
     @wraps(convert_audio)
     async def convert_off_loop(*args, **kwargs):
@@ -419,6 +467,7 @@ def install() -> None:
     KokoroV1._get_pipeline = get_or_load_later
     KokoroV1._get_voice_tensor = get_current_voice
     KokoroV1.load_model = load_and_prepare
+    KokoroV1._check_memory = check_memory_unless_grouped
     kokoro_v1._espeak_word_timestamps = word_timestamps_in_turn
     AudioService.convert_audio = staticmethod(convert_off_loop)
     development.KPipeline = _language_pipeline

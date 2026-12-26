@@ -60,7 +60,9 @@ def list_remote_voicepacks() -> list[dict]:
                 "name": Path(key).stem,
                 "size": obj.size,
                 "etag": (obj.etag or "").strip('"'),
-                "last_modified": obj.last_modified.isoformat() if obj.last_modified else None,
+                "last_modified": obj.last_modified.isoformat()
+                if obj.last_modified
+                else None,
             }
         )
     return out
@@ -84,7 +86,9 @@ def sync_voicepacks(target_dir: Path) -> dict:
                 local_hash = _sha256(local_path)
                 # MinIO multipart uploads produce composite etags; only
                 # single-part uploads compare cleanly. Fall back to size.
-                if local_hash == remote["etag"] or local_path.stat().st_size == (remote["size"] or 0):
+                if local_hash == remote["etag"] or local_path.stat().st_size == (
+                    remote["size"] or 0
+                ):
                     skipped.append(name)
                     continue
             except Exception:
@@ -93,7 +97,9 @@ def sync_voicepacks(target_dir: Path) -> dict:
         try:
             client.fget_object(MINIO_BUCKET, remote["key"], str(local_path))
             synced.append(name)
-            logger.info("synced voicepack %s (%.1f KB)", name, (remote["size"] or 0) / 1024)
+            logger.info(
+                "synced voicepack %s (%.1f KB)", name, (remote["size"] or 0) / 1024
+            )
         except Exception as exc:
             logger.exception("voicepack %s download failed", name)
             errors.append({"name": name, "error": str(exc)})

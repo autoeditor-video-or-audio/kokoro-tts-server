@@ -4,6 +4,7 @@ import asyncio
 import json
 import threading
 import time
+import weakref
 from types import SimpleNamespace
 
 import numpy as np
@@ -398,6 +399,19 @@ def test_slow_speech_takes_more_room(monkeypatch):
     assert len(taken(waiting(100, 100, 100, 100, speed=2.0))) == 4
 
 
+def test_fast_speech_counts_its_real_length():
+    """A phoneme lasts one step at least, however fast the speech is."""
+    twice, faster = waiting(*[100] * 20, speed=2.0), waiting(*[100] * 20, speed=4.0)
+    assert [w.size for w in faster._waiting] == [w.size for w in twice._waiting]
+
+
+def test_short_sentence_does_not_join_a_much_longer_one():
+    queue = waiting(20, 400)
+    assert [taken(queue), taken(queue)] == [[20], [400]]
+    queue = waiting(150, 12, 140, 160)
+    assert [taken(queue), taken(queue)] == [[150, 140, 160], [12]]
+
+
 @on_a_gpu
 async def test_sentences_that_wait_are_spoken_together(pipeline):
     pipeline.gate.clear()
@@ -482,6 +496,91 @@ async def test_failure_of_a_sentence_is_only_its_own(pipeline, message, tries):
     assert pipeline.groups.count(["Bad one."]) == tries  # upstream tries again
 
 
+@on_a_gpu
+async def test_everyone_is_answered_when_the_card_cannot_be_cleaned(
+    pipeline, monkeypatch
+):
+    def broken(*_):
+        raise RuntimeError("the card is gone")
+
+    pipeline.broken = broken
+    pipeline.gate.clear()
+    monkeypatch.setattr(torch.cuda, "empty_cache", broken)
+    calls = [speech("First one.")]
+    await until(lambda: pipeline.groups)
+    calls += [speech(f"{word} apples.") for word in WORDS[:3]]
+    await until(lambda: len(engine.group_queue._waiting) == 3)
+    pipeline.gate.set()
+
+    await asyncio.wait({c.task for c in calls}, timeout=5)
+    assert [c.status for c in calls] == [500] * 4
+
+
+def test_failed_sentence_keeps_no_memory_for_the_next(monkeypatch):
+    held, alive = [], []
+
+    def out_of_memory(*_):
+        alive.append(sum(ref() is not None for ref in held))
+        computed = torch.zeros(10)
+        held.append(weakref.ref(computed))
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(batch, "speak_one", out_of_memory)
+    monkeypatch.setattr(batch, "speak_together", out_of_memory)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    queue = waiting(20, 20, 20, 20)
+    works = [w.work for w in queue._waiting]
+    queue._speak_next()
+
+    assert alive == [0, 0, 0, 0, 0]
+    assert all("out of memory" in str(work.exception()) for work in works)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_rest_of_the_chunk_is_not_spoken_after_leaving(monkeypatch, cancel):
+    fake = FakeGroupPipeline()
+    backend = SimpleNamespace()
+    use_groups(backend, fake, monkeypatch)
+    monkeypatch.setattr(engine, "MOST_TOGETHER", 1)
+    left = asyncio.Event()
+    monkeypatch.setattr(engine, "client_left", SimpleNamespace(get=lambda: left))
+
+    def several(text, **kwargs):
+        for part in text.split():
+            yield from FakeGroupPipeline.__call__(fake, part, **kwargs)
+
+    fake.gate.clear()
+    chunk = engine._PhonemesFirst(lambda: several, fake)("one two three four")
+    task = asyncio.create_task(groups_of(backend, chunk))
+    await until(lambda: fake.groups)
+    task.cancel() if cancel else left.set()
+    await asyncio.sleep(0.05)
+    fake.gate.set()
+    with pytest.raises((asyncio.CancelledError, engine.ClientLeft)):
+        await task
+
+    assert fake.spoken == ["one"]
+
+
+async def test_nothing_is_left_to_speak_after_the_first_result(monkeypatch):
+    """The model may be unloaded as soon as whoever listens stops."""
+    fake = FakeGroupPipeline()
+    backend = SimpleNamespace()
+    use_groups(backend, fake, monkeypatch)
+    monkeypatch.setattr(engine, "MOST_TOGETHER", 1)
+
+    def several(text, **kwargs):
+        for part in text.split():
+            yield from FakeGroupPipeline.__call__(fake, part, **kwargs)
+
+    chunk = engine._PhonemesFirst(lambda: several, fake)("one two three")
+    results = KokoroV1._iterate_off_loop(backend, chunk)
+    assert (await anext(results)).graphemes == "one"
+    assert fake.running == 0 and not engine.group_queue._waiting
+    assert fake.spoken == ["one", "two", "three"]
+    await results.aclose()
+
+
 async def groups_of(backend, write_down):
     return [r async for r in KokoroV1._iterate_off_loop(backend, write_down)]
 
@@ -550,6 +649,40 @@ def test_word_times_ask_for_phonemes_in_turn():
     assert [t.word for t in times] == ["21", "casas"]
     assert busy == [True, True]
     assert not engine.phoneme_lock.locked()
+
+
+def test_word_times_wait_for_one_text_at_most():
+    """The turn is kept for all the words, and not asked again for each."""
+    order = []
+
+    def text():
+        with engine.phoneme_lock:
+            order.append("text")
+            time.sleep(0.005)
+
+    def g2p(word):
+        order.append("word")
+        time.sleep(0.001)  # a text that waits would come in here
+        return "a a" if word == "21" else "a", None
+
+    texts = [engine.text_executor.submit(text) for _ in range(40)]
+    written = " ".join(["21"] + ["casa"] * 19)
+    times = kokoro_v1._espeak_word_timestamps(
+        written, " ".join("a" * 21), torch.ones(43), g2p=g2p
+    )
+    for waiting_text in texts:
+        waiting_text.cancel()
+
+    assert len(times) == 20
+    first = order.index("word")
+    assert order[first : first + 20] == ["word"] * 20
+
+
+def test_memory_in_use_by_a_group_does_not_stop_the_event_loop(monkeypatch):
+    backend = KokoroV1()
+    backend._device = "cuda"
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: 5e9)
+    assert not backend._check_memory()
 
 
 # --- encoding --------------------------------------------------------------
@@ -849,7 +982,9 @@ def limit(monkeypatch):
 async def test_above_the_limit_is_refused_and_the_place_comes_back(pipeline, limit):
     layer = limit(3)
     pipeline.gate.clear()
-    accepted = [speech(f"Number {i}.") for i in range(3)]
+    accepted = [speech("Number 0.")]
+    await until(lambda: pipeline.spoken)  # the others wait for it
+    accepted += [speech(f"Number {i}.") for i in range(1, 3)]
     await until(lambda: layer.active == 3)
 
     refused = await speech("One too many.").done()
@@ -974,6 +1109,7 @@ def test_limit_comes_from_the_environment(monkeypatch, value, expected):
         (TTSService, "generate_from_phonemes"),
         (KokoroV1, "_iterate_off_loop"),
         (KokoroV1, "_get_pipeline"),
+        (KokoroV1, "_check_memory"),
         (kokoro_v1, "_espeak_word_timestamps"),
         (AudioService, "convert_audio"),
         (development, "KPipeline"),
