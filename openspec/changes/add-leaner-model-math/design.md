@@ -5,9 +5,13 @@
 - **Replace one method, not the model.** `AdaINResBlock1.forward`, from the
   `kokoro` package, holds the repeated work. The replacement keeps the
   parameters, so the weights load as before.
-- **Same maths, fewer passes.** `sin²(ax)/a` is `(1 − cos(2ax)) / 2a`. The
-  normalisation, its own scale and the scale and shift of the style become one
-  multiplication and one addition. Mean and variance stay in 32-bit floats.
+- **Same maths, fewer passes.** The normalisation, its own scale and the scale
+  and shift of the style become one multiplication and one addition, and the
+  work is done in place. Mean and variance stay in 32-bit floats.
+- **Keep the sine of `sin²(ax)/a`.** The prototype used the equal
+  `(1 − cos(2ax)) / 2a`. A few of the 9216 values of `a` in the model are close
+  to zero, the smallest being 0.00009, and there the subtraction loses
+  precision. The sine takes as many passes and does not.
 - **Prepare the weights after `KokoroV1.load_model`.** Every load goes through
   it: the start, `/dev/reload` and the reload after an idle unload.
 - **Compare the source of the replaced layers with a known hash.** `engine.py`

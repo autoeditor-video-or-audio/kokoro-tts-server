@@ -57,6 +57,31 @@ Measured on an RTX 4080 against `v0.7.0`:
 | Memory growth in the same run | 2.4 MB per request | none |
 | Short request while others stopped reading | no answer in 20 s, with 4 of them | 0.6 s, with 8 of them |
 
+## Less work per sentence
+
+The fork runs the same model with less work: its weights are prepared once,
+when it loads, and its slowest layer goes over the audio fewer times. The
+sound is the same and there is nothing to configure.
+
+Time inside the model against `v0.8.0`, on a Ryzen 7 7800X3D and an RTX 4080,
+in runs that alternate the two. The gain is the median of the pairs:
+
+| Audio of the sentence | CPU, 4 threads | Gain | GPU | Gain |
+|---|---|---|---|---|
+| 2.2 s | 515 ms to 452 ms | 1.15 | 53 ms to 53 ms | 1.02 |
+| 6.9 s | 2413 ms to 1767 ms | 1.38 | 73 ms to 74 ms | 1.01 |
+| 19 s | not measured | | 163 ms to 150 ms | 1.12 |
+
+`v0.8.0` against itself, in the same runs, gave 0.98 to 1.00, so the first two
+gains on the GPU are too small to tell from none.
+
+With the random noise of the model fixed, the audio matches the original at
+113 dB or better on the CPU and 64 dB or better on the GPU, and all 72 voices
+keep the same duration.
+
+The server does not start when an update of the `kokoro` package changes those
+layers. The error names the layer; `NOTICE-fork.md` says what to do.
+
 ## Image flavours
 
 GHCR `ghcr.io/autoeditor-video-or-audio/kokoro-tts-server` publishes two
