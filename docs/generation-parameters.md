@@ -77,7 +77,7 @@ from `.env`; the others need a line of their own in the compose file.
 | `MODEL_AUTO_UNLOAD_TIMEOUT_SECONDS` | `0` | Idle seconds before the model leaves VRAM; `0` disables. |
 | `ENABLE_INNO_TUNER` | `false` | Exposes `POST /dev/tune` (voice-clone tuner). |
 | `ENABLE_SSML` / `ENABLE_VOICE_TAGS` | `true` | Kill switches for SSML and inline `[voice:...]` multi-speaker parsing. |
-| `API_KEYS` | `[]` | JSON list of accepted keys, e.g. `["key-one"]`. When set, the API routes, the websocket routes and the fork's `/v1/voices/*` answer 401 without one. `/health` stays open; the web player sends no key, so it stops working. |
+| `API_KEYS` | `[]` | JSON list of accepted keys, e.g. `["key-one"]`. In `.env`, put single quotes around the list when a key has `$` or `#`. When set, the API routes, the websocket routes and the fork's `/v1/voices/*` answer 401 without one. `/health` stays open; the web player sends no key, so it stops working. |
 | `SPEED_MODE` | `model` | `stretch` generates at 1.0x and changes the tempo afterwards, keeping the pitch. |
 | `NORMALIZE_AUDIO` | `false` | Evens out the loudness between voices. |
 | `UNSPOKEN_INPUT_PAUSE_S` | `0.3` | Seconds of silence returned for input with nothing to speak. `0` restores the behaviour of upstream v0.9.0. |
