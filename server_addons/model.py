@@ -22,17 +22,16 @@ _WRITTEN_FOR = {
 
 
 def _style_then_snake(x, style_layer, alpha, style):
-    """`AdaIN1d` followed by `y + sin(alpha * y)^2 / alpha`."""
+    """`AdaIN1d` followed by `y + sin(alpha * y)^2 / alpha`, always in 32 bits."""
     norm = style_layer.norm
-    gamma, beta = style_layer.fc(style).unsqueeze(-1).chunk(2, dim=1)
+    gamma, beta = style_layer.fc(style).float().unsqueeze(-1).chunk(2, dim=1)
+    x = x.float()
     y = x - x.mean(-1, keepdim=True)
     variance = torch.linalg.vector_norm(y, dim=-1, keepdim=True) ** 2 / x.shape[-1]
     scale = (1 + gamma) * norm.weight[:, None] * torch.rsqrt(variance + norm.eps)
     y.mul_(scale).add_((1 + gamma) * norm.bias[:, None] + beta)
-    # sin(a)^2 = (1 - cos(2a)) / 2
-    half = 0.5 / alpha
-    wave = (y * (2 * alpha)).cos_()
-    return y.add_(half).addcmul_(wave, half, value=-1)
+    wave = (y * alpha).sin_().square_()
+    return y.addcmul_(wave, 1 / alpha)
 
 
 def _block_forward(self, x, s):
@@ -40,7 +39,7 @@ def _block_forward(self, x, s):
         self.convs1, self.convs2, self.adain1, self.adain2, self.alpha1, self.alpha2
     ):
         y = c1(_style_then_snake(x, n1, a1, s))
-        x = c2(_style_then_snake(y, n2, a2, s)).add_(x)
+        x = c2(_style_then_snake(y, n2, a2, s)) + x
     return x
 
 
@@ -63,9 +62,13 @@ def prepare(model: torch.nn.Module) -> None:
 def install() -> None:
     """Replace the block, or stop the start when its code is another one."""
     for name, expected in _WRITTEN_FOR.items():
-        source = inspect.getsource(getattr(istftnet, name))
+        try:
+            source = inspect.getsource(getattr(istftnet, name))
+        except OSError:
+            source = ""
         if hashlib.sha256(source.encode()).hexdigest() != expected:
             raise RuntimeError(
-                f"the kokoro package changed {name}: review server_addons/model.py"
+                f"the code of {name} in the kokoro package is not the expected one: "
+                "review server_addons/model.py"
             )
     istftnet.AdaINResBlock1.forward = _block_forward
