@@ -111,6 +111,54 @@ docker compose --env-file .env -f docker-compose.cpu.prod.yml up -d
 curl http://<cpu-host>:8880/health
 ```
 
+## Several instances behind one port
+
+`docker-compose.cluster.yml` is an addition to either prod file. It puts a
+small balancer (HAProxy) on the port used today and any number of instances
+behind it. Applications keep calling the same address.
+
+```bash
+# two instances on a GPU host; on a CPU host use docker-compose.cpu.prod.yml
+docker compose --env-file .env -f docker-compose.gpu.prod.yml \
+    -f docker-compose.cluster.yml up -d --scale kokoro-tts-server=2
+```
+
+Run it again with another number to add or remove instances: the balancer
+finds them within seconds and is not restarted. Nothing changes the number by
+itself. A container started from the
+prod file alone holds the same port, so stop it first.
+
+- A request goes to the instance with the fewest requests under way. When all
+  are at `MAX_ACTIVE_SPEECH_REQUESTS`, it waits 2 seconds at the balancer and
+  then gets `503` with `Retry-After`.
+- An instance that is removed has 60 seconds to finish its answers. When one
+  dies, requests that had no audio yet go to another, up to 64 KB of request;
+  answers under way are cut.
+- Saved voices and download links are shared by all instances.
+  `/dev/unload`, `/dev/reload` and `/v1/voices/reload` reach only one of them,
+  and no reload is needed after a voice is saved.
+- A client that stops reading is disconnected after 60 seconds.
+
+How many instances:
+
+| Host | Instances | Short requests per second |
+|---|---|---|
+| RTX 4080, 16 requests at once | 1 / 2 / 3 | 12 / 19 / 24 |
+| CPU, 8 threads in total, 8 at once | 1 x 8 / 2 x 4 / 4 x 2 | 1.3 / 1.8 / 2.1 |
+
+One request alone takes the same as without the balancer: about 90 ms on the
+GPU. On the CPU it takes 0.9 s with 8 threads, 0.9 s with 4 and 1.6 s with 2.
+Two instances are a good start for one GPU.
+
+On a GPU, each instance uses about 1.5 GB of memory and 1.2 GB of video
+memory, and three already compete for the same card. On a CPU, choose the
+threads per instance with `KOKORO_CPU_THREADS`; instances times threads should
+not pass the number of cores. More instances with fewer threads speak more in
+total, and each sentence takes longer.
+
+An instance on another machine is one more `server` line in
+`balancer/haproxy.cfg`. Its voices folder must have the same files.
+
 ## Persisting a weighted voice blend
 
 ```bash

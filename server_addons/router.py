@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from pathlib import Path
 from typing import List
+from uuid import uuid4
 
 import torch
 from fastapi import APIRouter, HTTPException
@@ -37,8 +39,12 @@ class SaveCombinedRequest(BaseModel):
             "before tensor averaging."
         ),
     )
-    name: str = Field(..., description="Filename (without .pt) to persist in voices_dir")
-    overwrite: bool = Field(False, description="Allow overwriting an existing voicepack")
+    name: str = Field(
+        ..., description="Filename (without .pt) to persist in voices_dir"
+    )
+    overwrite: bool = Field(
+        False, description="Allow overwriting an existing voicepack"
+    )
 
 
 def _voices_dir() -> Path:
@@ -132,10 +138,14 @@ async def save_combined_voice(req: SaveCombinedRequest) -> dict:
         logger.exception("weighted blend failed for %s", parts)
         raise HTTPException(status_code=500, detail=f"combine failed: {exc}")
 
+    # Written apart and renamed: other instances may share this folder.
+    unfinished = target.with_name(f".{req.name}.{uuid4().hex}.tmp")
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(combined, target)
+        torch.save(combined, unfinished)
+        os.replace(unfinished, target)
     except Exception as exc:
+        unfinished.unlink(missing_ok=True)
         logger.exception("torch.save voicepack failed")
         raise HTTPException(status_code=500, detail=f"persist failed: {exc}")
 
