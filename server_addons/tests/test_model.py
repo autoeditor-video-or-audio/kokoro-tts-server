@@ -157,14 +157,21 @@ async def test_load_fails_when_the_weights_cannot_be_prepared(load):
 # --- start ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["AdaIN1d", "AdaINResBlock1"])
-def test_start_stops_when_a_layer_changed(monkeypatch, name):
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        (module, name)
+        for module, layers in model._WRITTEN_FOR.items()
+        for name in layers
+    ],
+)
+def test_start_stops_when_a_layer_changed(monkeypatch, module, name):
     class Changed(torch.nn.Module):
         def forward(self, x, s):
             return x
 
     own_forward = Changed.forward
-    monkeypatch.setattr(istftnet, name, Changed)
+    monkeypatch.setattr(module, name, Changed)
     with pytest.raises(RuntimeError, match=name):
         model.install()
     assert Changed.forward is own_forward
@@ -179,8 +186,15 @@ def test_start_names_the_layer_when_its_source_is_missing(monkeypatch):
         model.install()
 
 
-@pytest.mark.parametrize("name", ["AdaIN1d", "AdaINResBlock1"])
-def test_start_names_a_layer_that_is_gone(monkeypatch, name):
-    monkeypatch.delattr(istftnet, name)
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        (module, name)
+        for module, layers in model._WRITTEN_FOR.items()
+        for name in layers
+    ],
+)
+def test_start_names_a_layer_that_is_gone(monkeypatch, module, name):
+    monkeypatch.delattr(module, name)
     with pytest.raises(RuntimeError, match=name):
         model.install()

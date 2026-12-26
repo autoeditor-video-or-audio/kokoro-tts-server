@@ -10,14 +10,35 @@ from __future__ import annotations
 import hashlib
 import inspect
 
+import kokoro
 import torch
-from kokoro import istftnet
+from kokoro import istftnet, modules
 from torch.nn.utils.weight_norm import WeightNorm, remove_weight_norm
 
-# Source of the layers this module was written for, in kokoro 0.9.4
+# Source of what this module replaces, and of what `batch.py` computes by itself,
+# in kokoro 0.9.4
 _WRITTEN_FOR = {
-    "AdaIN1d": "c7668bf40d8c5d307c08d681766a7b4aaedde09ccf441d06d6795ea0c7d54485",
-    "AdaINResBlock1": "d2411f868f90330fff725ada4bc061619372e80d28ebb275b0ac96aea9680aff",
+    istftnet: {
+        "AdaIN1d": "c7668bf40d8c5d307c08d681766a7b4aaedde09ccf441d06d6795ea0c7d54485",
+        "AdaINResBlock1": "d2411f868f90330fff725ada4bc061619372e80d28ebb275b0ac96aea9680aff",
+        "AdainResBlk1d": "aebc67d345af648a356c32090ee3b69bf83b7d7514900adf316f0acfe4a08a4e",
+        "Decoder": "1fc200f283350b401bd6955369e037f1f4556adc64709e733772eaf61a6be393",
+        "Generator": "0b8c9e1f35c42db5b93ec053feb7fcdd50b623250bb5591ee13ff220bad74658",
+        "SineGen": "64464e15da97ff769bf559c92c59ee154c4d2c8ff0a098e6ae90d5ed018cd06e",
+        "SourceModuleHnNSF": "ff9b5b918e3f1d26f599fb262bcd14a2e959d9937d2a03cbe1d9875a61187e10",
+        "TorchSTFT": "ddcf0b1c099f15ec4b9267a603d1254dec6f47e10bf2f443da647fc19a314f10",
+    },
+    modules: {
+        "TextEncoder": "54ba04984c7c3cb968dbbb94d0e4231ef6cbc88bd9ef5e190ae144d36e086388",
+        "DurationEncoder": "6078039eb1fabb57c12147d4b4ac782a7b4a091612292c7a493575da419306a2",
+        "ProsodyPredictor": "8f6fd097360b7ff0e5612a164fd0fa3b0a990326a4e8879b36edd7581fd6930f",
+    },
+    kokoro.model: {
+        "KModel": "e1394c15bc84ccce2dc2f645b81207101c48332b191b9b75e818e35d14ecfafa",
+    },
+    kokoro.pipeline: {
+        "KPipeline": "65ca15c762a67d4f29f1212675d20e8643fa8405f9b5e9647989f778725bca19",
+    },
 }
 
 
@@ -61,14 +82,15 @@ def prepare(model: torch.nn.Module) -> None:
 
 def install() -> None:
     """Replace the block, or stop the start when its code is another one."""
-    for name, expected in _WRITTEN_FOR.items():
-        try:
-            source = inspect.getsource(getattr(istftnet, name))
-        except (AttributeError, OSError):
-            source = ""
-        if hashlib.sha256(source.encode()).hexdigest() != expected:
-            raise RuntimeError(
-                f"the code of {name} in the kokoro package is not the expected one: "
-                "review server_addons/model.py"
-            )
+    for module, layers in _WRITTEN_FOR.items():
+        for name, expected in layers.items():
+            try:
+                source = inspect.getsource(getattr(module, name))
+            except (AttributeError, OSError):
+                source = ""
+            if hashlib.sha256(source.encode()).hexdigest() != expected:
+                raise RuntimeError(
+                    f"the code of {name} in the kokoro package is not the expected "
+                    "one: review server_addons/model.py and server_addons/batch.py"
+                )
     istftnet.AdaINResBlock1.forward = _block_forward
